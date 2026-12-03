@@ -155,6 +155,22 @@
           />
 
           <KpiInsightCard
+            title="Alta rotación por bodega"
+            subtitle="Bodegas con más referencias de alta rotación"
+            icon="mdi-package-variant"
+            :accent="chartStatus(isDark).good"
+            :value="rotationSummary ? formatCount(rotationHighCount) : '—'"
+            value-caption="referencias"
+            :points="rotationWarehousePoints"
+            :loading="rotationLoading"
+            :empty-text="rotationError ? 'No se pudo cargar la rotación.' : 'Sin referencias de alta rotación.'"
+            action-label="Abrir rotación por bodega"
+            interactive
+            @action="openRotation()"
+            @point="openRotation($event.key)"
+          />
+
+          <KpiInsightCard
             title="Reportes del sistema"
             subtitle="Filas disponibles por reporte"
             icon="mdi-file-chart-outline"
@@ -209,7 +225,7 @@
               @click="closeSectionWorkspace"
             />
             <div class="section-workspace__heading">
-              <span>Detalle del período · {{ rangeLabel }}</span>
+              <span>Detalle del período · {{ sectionWorkspace === 'rotation' ? rotationRangeLabel : rangeLabel }}</span>
               <h2>{{ activeSectionWorkspace.title }}</h2>
             </div>
             <v-spacer />
@@ -222,6 +238,12 @@
           </header>
           <v-divider />
           <v-card-text class="section-workspace__body">
+      <InventoryRotationDetail
+        v-if="sectionWorkspace === 'rotation'"
+        :range="rotationRange"
+        :initial-warehouse="rotationWarehouseId"
+        :show-costs="canViewCosts"
+      />
       <section v-if="sectionWorkspace === 'orders'" class="simple-section simple-section--workspace" aria-labelledby="orders-title">
         <div class="section-title-row">
           <div>
@@ -1846,6 +1868,8 @@ import { api } from "@/app/http/api";
 import EChart from "@/components/charts/EChart.vue";
 import KpiCardRail from "@/components/dashboard/KpiCardRail.vue";
 import KpiInsightCard from "@/components/dashboard/KpiInsightCard.vue";
+import InventoryRotationDetail from "@/components/dashboard/InventoryRotationDetail.vue";
+import { loadInventoryRotation, type RotationRange, type RotationSnapshot } from "@/app/utils/inventory-rotation";
 import SectionExportButtons from "@/components/ui/SectionExportButtons.vue";
 import ReportPreviewDialogs from "@/components/ui/ReportPreviewDialogs.vue";
 import { useReportPreview } from "@/app/utils/report-preview";
@@ -1895,6 +1919,7 @@ type SectionWorkspaceKey =
   | "oil"
   | "priming"
   | "inventory"
+  | "rotation"
   | "system"
   | "maintenance-cost";
 const auth = useAuthStore();
@@ -1984,6 +2009,50 @@ const CONTROL_STATUS_OPTIONS = [
   { title: "OT abiertas o en proceso", value: "open" },
 ];
 const branchScope = useBranchScopeStore();
+const rotationRange = ref<RotationRange>({ desde: startDate.value, hasta: endDate.value });
+const rotationRangeLabel = computed(() =>
+  [rotationRange.value.desde, rotationRange.value.hasta].map(value => formatAppDateOnly(value)).join(" – "),
+);
+const rotationSummary = ref<RotationSnapshot | null>(null);
+const rotationWarehouseId = ref<string | null>(null);
+const rotationLoading = ref(false);
+const rotationError = ref(false);
+const rotationHighCount = computed(() =>
+  (rotationSummary.value?.bodegas ?? []).reduce((sum, warehouse) => sum + warehouse.alta_rotacion, 0),
+);
+const rotationWarehousePoints = computed(() => (rotationSummary.value?.bodegas ?? [])
+  .filter(warehouse => warehouse.alta_rotacion > 0)
+  .sort((a, b) => b.alta_rotacion - a.alta_rotacion)
+  .slice(0, 5)
+  .map(warehouse => ({
+    key: warehouse.bodega_id,
+    label: warehouse.codigo,
+    tooltipLabel: [warehouse.codigo, warehouse.nombre].join(" · "),
+    value: warehouse.alta_rotacion,
+    valueLabel: formatCountForDisplay(warehouse.alta_rotacion),
+  })),
+);
+watch(
+  [rotationRange, () => branchScope.effectiveSelectedSucursalId, canAccess],
+  async ([range, , access], _, onCleanup) => {
+    rotationSummary.value = null;
+    rotationError.value = false;
+    rotationLoading.value = false;
+    if (!access || !range.desde || !range.hasta || range.desde > range.hasta) return;
+    const request = new AbortController();
+    onCleanup(() => request.abort());
+    rotationLoading.value = true;
+    try {
+      const result = await loadInventoryRotation(range, false, request.signal);
+      if (!request.signal.aborted) rotationSummary.value = result;
+    } catch {
+      if (!request.signal.aborted) rotationError.value = true;
+    } finally {
+      if (!request.signal.aborted) rotationLoading.value = false;
+    }
+  },
+  { immediate: true },
+);
 const controlEquipmentOptions = computed(() => controlEquipments.value.map(row => ({ value: String(row.id), title: [row.codigo, row.nombre].filter(Boolean).join(" - ") })));
 const controlFilterLabel = computed(() => [
   rangeLabel.value,
@@ -2047,6 +2116,7 @@ const SECTION_WORKSPACES: Record<SectionWorkspaceKey, { title: string }> = {
   oil: { title: "Control de cebado y aceite" },
   priming: { title: "Control de cebado y aceite" },
   inventory: { title: "Inventario del período" },
+  rotation: { title: "Rotación de inventario por bodega" },
   system: { title: "Reportes del sistema" },
   "maintenance-cost": { title: "Costo de mantenimiento" },
 };
@@ -2063,6 +2133,11 @@ function openSectionWorkspace(section: SectionWorkspaceKey) {
 
 function closeSectionWorkspace() {
   sectionWorkspace.value = null;
+}
+
+function openRotation(warehouseId?: string) {
+  rotationWarehouseId.value = warehouseId ?? null;
+  openSectionWorkspace("rotation");
 }
 
 const inventoryHeaders = computed(() => [
@@ -4517,6 +4592,7 @@ function applyRangePreset(preset: { from: string; to: string }) {
  * representa exactamente los filtros visibles en la cabecera.
  */
 async function refreshRange() {
+  rotationRange.value = { desde: startDate.value, hasta: endDate.value };
   maintenanceCostStart.value = startDate.value;
   maintenanceCostEnd.value = endDate.value;
   await Promise.all([
