@@ -127,7 +127,7 @@
                       formatNumberForDisplay(group.entradas) }}</v-chip>
                     <v-chip size="small" color="error" variant="tonal">Salidas -{{ formatNumberForDisplay(group.salidas)
                       }}</v-chip>
-                    <v-chip size="small" color="primary" variant="tonal">Stock final {{
+                    <v-chip size="small" color="primary" variant="tonal">{{ appliedKardexFilters.bodega_id ? 'Stock final' : 'Stock final total' }} {{
                       formatNumberForDisplay(group.stock_final) }}</v-chip>
                     <v-chip size="small" color="secondary" variant="tonal">{{ group.movimientos_count }}
                       movimientos</v-chip>
@@ -135,6 +135,21 @@
                 </div>
               </v-expansion-panel-title>
               <v-expansion-panel-text>
+                <section v-if="!appliedKardexFilters.bodega_id && group.saldos_por_bodega?.length" class="mb-4">
+                  <h3 class="text-subtitle-2 font-weight-bold mb-2">Saldo final por bodega</h3>
+                  <ul class="kardex-warehouse-balances">
+                    <li v-for="balance in getWarehouseBalances(group)" :key="balance.bodega_id"
+                      class="kardex-warehouse-balance">
+                      <div>
+                        <div class="text-body-2 font-weight-medium">{{ balance.bodega }}</div>
+                        <v-chip size="x-small" variant="tonal" :color="balance.es_chatarra ? 'warning' : 'info'">
+                          {{ warehouseBalanceType(balance.es_chatarra) }}
+                        </v-chip>
+                      </div>
+                      <strong class="text-body-1 font-weight-bold">{{ formatNumberForDisplay(balance.stock_final) }}</strong>
+                    </li>
+                  </ul>
+                </section>
                 <div v-if="isMaterialDetailLoading(group.producto_id)" class="detail-loading-state">
                   <div class="w-100">
                     <div class="d-flex align-center justify-space-between flex-wrap mb-2" style="gap:12px">
@@ -163,10 +178,10 @@
                         <th>Bodega</th>
                         <th>Tipo</th>
                         <th>Usuario</th>
-                        <th class="text-right">Stock inicial</th>
+                        <th class="text-right">Stock inicial bodega</th>
                         <th class="text-right">Ingresó</th>
                         <th class="text-right">Salió</th>
-                        <th class="text-right">Stock final</th>
+                        <th class="text-right">Stock final bodega</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -190,15 +205,20 @@
                         <td>{{ movement.referencia || '-' }}</td>
                         <td>{{ movement.concepto || '-' }}</td>
                         <td>{{ movement.descripcion || '-' }}</td>
-                        <td class="font-weight-bold">{{ movement.bodega || '-' }}</td>
+                        <td class="font-weight-bold">
+                          {{ movement.bodega || '-' }}
+                          <div v-if="movement.bodega_es_chatarra" class="mt-1">
+                            <v-chip size="x-small" variant="tonal" color="warning">Chatarra</v-chip>
+                          </div>
+                        </td>
                         <td>{{ movement.tipo_movimiento || '-' }}</td>
                         <td>{{ movement.usuario_responsable || 'SYSTEM' }}</td>
-                        <td class="text-right">{{ formatNumberForDisplay(movement.stock_inicial) }}</td>
+                        <td class="text-right">{{ formatNumberForDisplay(movementWarehouseStock(movement, 'inicial')) }}</td>
                         <td class="text-right text-success font-weight-medium">{{ movement.entrada ?
                           formatNumberForDisplay(movement.entrada) : '' }}</td>
                         <td class="text-right text-error font-weight-medium">{{ movement.salida ?
                           formatNumberForDisplay(movement.salida) : '' }}</td>
-                        <td class="text-right font-weight-bold">{{ formatNumberForDisplay(movement.stock_final) }}</td>
+                        <td class="text-right font-weight-bold">{{ formatNumberForDisplay(movementWarehouseStock(movement, 'final')) }}</td>
                       </tr>
                     </tbody>
                   </table>
@@ -541,6 +561,7 @@ import {
   buildReportExcelBlob,
   buildReportPdfBlob,
   type ReportDefinition,
+  type ReportSheet,
 } from "@/app/utils/maintenance-intelligence-reports";
 import { buildProductDisplayTitle } from "@/app/utils/product-display";
 import { buildWarehouseMovementReport } from "@/app/utils/warehouse-movement-documents";
@@ -564,7 +585,16 @@ import EnterprisePageMotion from "@/components/ui/EnterprisePageMotion.vue";
 import FifoCostingDialog from "@/components/inventory/FifoCostingDialog.vue";
 
 type StockRow = { id: string; bodega_id: string; producto_id: string; stock_actual: string; stock_nuevo?: string | number; stock_usado?: string | number; stock_disponible?: string | number; stock_critico?: string | number; cantidad_reservada_activa?: string | number; es_usado?: boolean; stock_min_bodega: string; stock_max_bodega: string; stock_min_global: string; stock_contenedores: string; costo_promedio_bodega: string; };
-type KardexMovementRow = { id: string; documento_id?: string | null; fecha_emision: string; fecha_creacion: string; fecha_actualizacion: string; documento: string; referencia: string; concepto: string; descripcion: string; bodega: string; tipo_movimiento: string; usuario_responsable: string; usuario_actualizacion: string; entrada: number | string; salida: number | string; stock_inicial: number | string; stock_final: number | string; stock: number | string; anulado?: boolean; anulado_por?: string | null; anulado_at?: string | null; };
+type KardexMovementRow = { id: string; documento_id?: string | null; fecha_emision: string; fecha_creacion: string; fecha_actualizacion: string; documento: string; referencia: string; concepto: string; descripcion: string; bodega: string; tipo_movimiento: string; usuario_responsable: string; usuario_actualizacion: string; entrada: number | string; salida: number | string; stock_inicial: number | string; stock_final: number | string; stock: number | string; stock_inicial_bodega?: number; stock_final_bodega?: number; bodega_es_chatarra?: boolean; anulado?: boolean; anulado_por?: string | null; anulado_at?: string | null; };
+type KardexWarehouseBalance = {
+  bodega_id: string;
+  bodega: string;
+  es_chatarra: boolean;
+  stock_inicial: number;
+  entradas: number;
+  salidas: number;
+  stock_final: number;
+};
 type KardexFilterState = {
   desde: string;
   hasta: string;
@@ -868,6 +898,48 @@ async function ensureMovementCatalogsLoaded(force = false) {
 }
 
 function getMaterialMovements(productoId: string) { return materialMovements[productoId] ?? []; }
+function movementWarehouseStock(movement: KardexMovementRow, at: "inicial" | "final") {
+  return at === "inicial"
+    ? movement.stock_inicial_bodega ?? movement.stock_inicial ?? 0
+    : movement.stock_final_bodega ?? movement.stock_final ?? movement.stock ?? 0;
+}
+
+function warehouseBalanceType(scrap: boolean) {
+  return scrap ? "Chatarra" : "Operativa";
+}
+
+function getWarehouseBalances(group: { saldos_por_bodega?: KardexWarehouseBalance[] }) {
+  return [...(group.saldos_por_bodega ?? [])].sort((a, b) =>
+    Number(a.es_chatarra) - Number(b.es_chatarra) || a.bodega.localeCompare(b.bodega),
+  );
+}
+
+function buildWarehouseBalancesSheet(groups: any[]): ReportSheet | undefined {
+  const rows = groups.flatMap(group => getWarehouseBalances(group).map(balance => ({
+    material: formatKardexProductName(group.producto_id, group.producto_nombre || ""),
+    bodega: balance.bodega,
+    tipo_bodega: warehouseBalanceType(balance.es_chatarra),
+    stock_inicial: balance.stock_inicial,
+    entradas: balance.entradas,
+    salidas: balance.salidas,
+    stock_final: balance.stock_final,
+  })));
+  if (!rows.length) return;
+  return {
+    name: "Saldos por bodega",
+    fitColumnsToPage: true,
+    rows,
+    columns: [
+      { key: "material", header: "Material", width: 30 },
+      { key: "bodega", header: "Bodega", width: 24 },
+      { key: "tipo_bodega", header: "Tipo de bodega", width: 14 },
+      { key: "stock_inicial", header: "Stock inicial", width: 11, format: "number" },
+      { key: "entradas", header: "Entradas", width: 10, format: "number" },
+      { key: "salidas", header: "Salidas", width: 10, format: "number" },
+      { key: "stock_final", header: "Stock final", width: 11, format: "number" },
+    ],
+  };
+}
 function isMaterialDetailLoading(productoId: string) { return Boolean(materialDetailLoading[productoId]); }
 function getMaterialDetailError(productoId: string) { return materialDetailErrors[productoId] ?? ""; }
 function prefetchMaterialDetail(productoId: string) { void loadMaterialDetail(productoId); }
@@ -924,6 +996,9 @@ async function fetchFilteredKardexMovements(groups: any[], filters: KardexFilter
         const payload = data?.data ?? data ?? {};
         const movements = Array.isArray(payload?.movements) ? payload.movements : [];
         return movements.map((movement: any) => ({
+          agrupacion: inventoryGroupBy.value === "bodega" && !filters.bodega_id
+            ? movement.bodega || "Sin bodega"
+            : getKardexExportGrouping(group, filters),
           codigo_material: group.producto_codigo || "",
           material: formatKardexProductName(productoId, group.producto_nombre || ""),
           linea: group.linea_label || "",
@@ -943,10 +1018,10 @@ async function fetchFilteredKardexMovements(groups: any[], filters: KardexFilter
           estado_registro: movement.anulado
             ? `ANULADO por ${movement.anulado_por || "SYSTEM"}`
             : "VIGENTE",
-          stock_inicial: Number(movement.stock_inicial || 0),
+          stock_inicial: Number(movementWarehouseStock(movement, "inicial")),
           entrada: Number(movement.entrada || 0),
           salida: Number(movement.salida || 0),
-          stock_final: Number(movement.stock_final ?? movement.stock ?? 0),
+          stock_final: Number(movementWarehouseStock(movement, "final")),
         }));
       }),
     );
@@ -1144,6 +1219,7 @@ function sanitizeKardexPdfFileName(value: unknown) {
 function buildKardexGroupReport(group: any, movementRows: any[], filters: KardexFilterState): ReportDefinition {
   const materialLabel = formatKardexProductName(group.producto_id, group.producto_nombre || "Sin nombre");
   const fileName = `kardex_${sanitizeKardexPdfFileName(group.producto_codigo || group.producto_nombre)}_${formatDateForInput()}`;
+  const warehouseBalancesSheet = filters.bodega_id ? undefined : buildWarehouseBalancesSheet([group]);
   return {
     fileName,
     title: "Kardex por material",
@@ -1153,24 +1229,25 @@ function buildKardexGroupReport(group: any, movementRows: any[], filters: Kardex
       { label: "Stock inicial", value: Number(group.stock_inicial || 0) },
       { label: "Entradas", value: Number(group.entradas || 0) },
       { label: "Salidas", value: Number(group.salidas || 0) },
-      { label: "Stock final", value: Number(group.stock_final || 0) },
+      { label: filters.bodega_id ? "Stock final" : "Stock final total", value: Number(group.stock_final || 0) },
       { label: "Unidad", value: group.unidad_label || "Sin unidad" },
     ],
     sheets: [
+      ...(warehouseBalancesSheet ? [warehouseBalancesSheet] : []),
       {
         name: "Movimientos del material",
         fitColumnsToPage: true,
-        note: "Auditoría: Usuario responsable corresponde al creador del movimiento.",
+        note: "Cada saldo corresponde a la bodega del movimiento. Usuario responsable corresponde al creador del movimiento.",
         rows: movementRows.map((movement) => ({
           fecha_creacion: movement.fecha_creacion || "",
           documento: movement.documento || "",
           tipo_movimiento: movement.tipo_movimiento || "",
           referencia: movement.referencia || "",
           bodega: movement.bodega || "",
-          stock_inicial: Number(movement.stock_inicial || 0),
+          stock_inicial: Number(movementWarehouseStock(movement, "inicial")),
           entrada: Number(movement.entrada || 0),
           salida: Number(movement.salida || 0),
-          stock_final: Number(movement.stock_final ?? movement.stock ?? 0),
+          stock_final: Number(movementWarehouseStock(movement, "final")),
           usuario_responsable: movement.usuario_responsable || "SYSTEM",
         })),
         columns: [
@@ -1179,10 +1256,10 @@ function buildKardexGroupReport(group: any, movementRows: any[], filters: Kardex
           { key: "tipo_movimiento", header: "Tipo", width: 10 },
           { key: "referencia", header: "Referencia", width: 14 },
           { key: "bodega", header: "Bodega", width: 18 },
-          { key: "stock_inicial", header: "Stock inicial", width: 12, format: "number" },
+          { key: "stock_inicial", header: "Stock inicial bodega", width: 12, format: "number" },
           { key: "entrada", header: "Ingresó", width: 10, format: "number" },
           { key: "salida", header: "Salió", width: 10, format: "number" },
-          { key: "stock_final", header: "Stock final", width: 12, format: "number" },
+          { key: "stock_final", header: "Stock final bodega", width: 12, format: "number" },
           { key: "usuario_responsable", header: "Usuario responsable", width: 16 },
         ],
       },
@@ -1298,7 +1375,7 @@ async function exportInventoryReport(format: "excel" | "pdf") {
       movimientos: Number(group.movimientos_count || 0),
     }));
     const isPdf = format === "pdf";
-    const report = buildInventoryStockReport({
+    const report: ReportDefinition = buildInventoryStockReport({
       groupLabel: inventoryGroupingOptions.find((item) => item.value === inventoryGroupBy.value)?.title || "Material",
       title: "Reporte de Kardex",
       subtitle: buildKardexFilterDescription(filters),
@@ -1317,6 +1394,8 @@ async function exportInventoryReport(format: "excel" | "pdf") {
       // retira junto con linea, categoria, concepto y estado de registro.
       groupBy: isPdf ? [] : undefined,
     });
+    const warehouseBalancesSheet = filters.bodega_id ? undefined : buildWarehouseBalancesSheet(groups);
+    if (warehouseBalancesSheet) report.sheets.splice(1, 0, warehouseBalancesSheet);
     if (format === "excel") await openInventoryExcelPreview(report);
     else await openInventoryPdfPreview(report);
   } catch (error: any) {
@@ -1419,6 +1498,23 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.kardex-warehouse-balances {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.kardex-warehouse-balance {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+  border-radius: 8px;
+}
 .kardex-page {
   width: 100%;
   min-width: 0;

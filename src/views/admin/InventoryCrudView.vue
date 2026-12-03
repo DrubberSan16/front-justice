@@ -218,9 +218,9 @@
             </div>
           </div>
           <div>
-            <div class="text-caption text-medium-emphasis">Cantidad reservada</div>
+            <div class="text-caption text-medium-emphasis">Cantidad reservada pendiente</div>
             <div class="text-body-1 font-weight-medium">
-              {{ formatNumberForDisplay(reservationContext.totalCantidad || 0) }}
+              {{ formatNumberForDisplay(reservationContext.totalCantidad, 4) }}
             </div>
           </div>
           <div>
@@ -228,6 +228,26 @@
             <div class="text-body-1 font-weight-medium">
               {{ reservationContext.activeCount || 0 }}
             </div>
+          </div>
+        </div>
+
+        <div class="material-history-toolbar mb-2">
+          <h3 class="text-subtitle-1 font-weight-bold">Historial de reservas</h3>
+          <div class="material-history-actions">
+            <v-btn
+              v-for="format in materialHistoryFormats"
+              :key="format.value"
+              :prepend-icon="format.icon"
+              :aria-label="`Descargar historial de reservas en ${format.label}`"
+              :disabled="reservationLoading || !reservationRows.length || !!exportingMaterialHistory.reservas"
+              :loading="exportingMaterialHistory.reservas === format.value"
+              color="primary"
+              variant="outlined"
+              min-height="44"
+              @click="exportMaterialHistory('reservas', format.value)"
+            >
+              {{ format.label }}
+            </v-btn>
           </div>
         </div>
 
@@ -266,25 +286,43 @@
               {{ item.work_order_status || "Sin estado" }}
             </v-chip>
           </template>
-          <template #item.cantidad="{ item }">
-            {{ formatNumberForDisplay(item.cantidad || 0) }}
+          <template #item.cantidad_pendiente="{ item }">
+            {{ item.cantidad_pendiente == null ? "—" : formatNumberForDisplay(item.cantidad_pendiente, 4) }}
           </template>
-          <template #bottom>
-            <div
-              v-if="!reservationLoading && !reservationRows.length && !reservationError"
-              class="pa-4 text-medium-emphasis"
-            >
+          <template #item.cantidad_consumida="{ item }">
+            {{ typeof item.cantidad_consumida === "number" ? formatNumberForDisplay(item.cantidad_consumida, 4) : item.cantidad_consumida }}
+          </template>
+          <template #item.fecha_reserva="{ item }">
+            {{ formatDateTime(item.fecha_reserva, "—") }}
+          </template>
+          <template #no-data>
+            <div v-if="!reservationError" class="pa-4 text-medium-emphasis">
               No hay reservas registradas para este material en esta bodega.
             </div>
           </template>
         </v-data-table>
 
-        <div class="text-subtitle-1 font-weight-bold mt-6 mb-2">
-          Movimientos realizados
+        <div class="material-history-toolbar mt-6 mb-2">
+          <h3 class="text-subtitle-1 font-weight-bold">Movimientos realizados</h3>
+          <div class="material-history-actions">
+            <v-btn
+              v-for="format in materialHistoryFormats"
+              :key="format.value"
+              :prepend-icon="format.icon"
+              :aria-label="`Descargar movimientos realizados en ${format.label}`"
+              :disabled="movementsLoading || !movementRows.length || !!exportingMaterialHistory.movimientos"
+              :loading="exportingMaterialHistory.movimientos === format.value"
+              color="primary"
+              variant="outlined"
+              min-height="44"
+              @click="exportMaterialHistory('movimientos', format.value)"
+            >
+              {{ format.label }}
+            </v-btn>
+          </div>
         </div>
         <div class="text-body-2 text-medium-emphasis mb-3">
-          Todo lo que entró y salió de este material en esta bodega, del más
-          reciente al más antiguo.
+          Ingresos y egresos de este material en la bodega seleccionada.
         </div>
 
         <v-alert
@@ -321,21 +359,18 @@
           </template>
           <template #item.entrada="{ item }">
             <span v-if="item.entrada > 0" class="text-success font-weight-medium">
-              +{{ formatNumberForDisplay(item.entrada) }}
+              +{{ formatNumberForDisplay(item.entrada, 4) }}
             </span>
             <span v-else class="text-medium-emphasis">—</span>
           </template>
           <template #item.salida="{ item }">
             <span v-if="item.salida > 0" class="text-error font-weight-medium">
-              -{{ formatNumberForDisplay(item.salida) }}
+              -{{ formatNumberForDisplay(item.salida, 4) }}
             </span>
             <span v-else class="text-medium-emphasis">—</span>
           </template>
-          <template #bottom>
-            <div
-              v-if="!movementsLoading && !movementRows.length && !movementsError"
-              class="pa-4 text-medium-emphasis"
-            >
+          <template #no-data>
+            <div v-if="!movementsError" class="pa-4 text-medium-emphasis">
               No hay movimientos registrados para este material en esta bodega.
             </div>
           </template>
@@ -497,12 +532,18 @@ import { getPermissionsForAnyComponent } from "@/app/utils/menu-permissions";
 import { canViewMaterialCosts, isSuperAdministrator } from "@/app/utils/role-access";
 import { isMaterialCostKey } from "@/app/utils/material-cost-visibility";
 import { formatNumberForDisplay } from "@/app/utils/number-format";
+import { formatDateTime } from "@/app/utils/date-time";
 import { fetchPaginatedResource } from "@/app/utils/paginated-resource";
 import { listAllPages } from "@/app/utils/list-all-pages";
 import { buildProductDisplayTitle, resolveProductDisplayName } from "@/app/utils/product-display";
 import type { RowAction } from "@/app/utils/row-actions";
 import RowActionsMenu from "@/components/ui/RowActionsMenu.vue";
-import { type ReportDefinition } from "@/app/utils/maintenance-intelligence-reports";
+import {
+  downloadReportExcel,
+  downloadReportPdf,
+  type ReportColumn,
+  type ReportDefinition,
+} from "@/app/utils/maintenance-intelligence-reports";
 import { useReportPreview } from "@/app/utils/report-preview";
 import ReportPreviewDialogs from "@/components/ui/ReportPreviewDialogs.vue";
 
@@ -573,6 +614,17 @@ const purging = ref(false);
 const reservationLoading = ref(false);
 const reservationError = ref<string | null>(null);
 const reservationRows = ref<any[]>([]);
+const materialHistoryFormats = [
+  { value: "pdf", label: "PDF", icon: "mdi-file-pdf-box" },
+  { value: "excel", label: "Excel", icon: "mdi-microsoft-excel" },
+] as const;
+type MaterialHistoryFormat = typeof materialHistoryFormats[number]["value"];
+type MaterialHistoryTable = "reservas" | "movimientos";
+const exportingMaterialHistory = reactive<Record<MaterialHistoryTable, MaterialHistoryFormat | null>>({
+  reservas: null,
+  movimientos: null,
+});
+let reservationRequestId = 0;
 const reservationContext = reactive({
   productoLabel: "",
   bodegaLabel: "",
@@ -630,13 +682,24 @@ const hasActiveTableFilters = computed(() =>
 const visibleFormFields = computed(() =>
   (moduleConfig.value?.fields ?? []).filter(shouldShowFormField),
 );
-const reservationHeaders = [
-  { title: "Reserva", key: "estado" },
-  { title: "Cantidad", key: "cantidad" },
-  { title: "OT", key: "work_order_label" },
-  { title: "Estado OT", key: "work_order_status" },
-  { title: "Equipo", key: "equipment_label" },
+const reservationReportColumns: ReportColumn[] = [
+  { header: "Reserva", key: "estado", width: 14 },
+  { header: "Condición", key: "condicion_material", width: 13 },
+  { header: "Pendiente", key: "cantidad_pendiente", format: "quantity", width: 13 },
+  { header: "Consumido", key: "cantidad_consumida", format: "quantity", width: 16 },
+  { header: "OT", key: "work_order_label", width: 47 },
+  { header: "Fecha de reserva", key: "fecha_reserva", format: "datetime", width: 20 },
+  { header: "Estado OT", key: "work_order_status", width: 14 },
+  { header: "Equipo", key: "equipment_label", width: 30 },
 ];
+function materialHistoryHeaders(columns: ReportColumn[]) {
+  return columns.map(({ header, key, format }) => ({
+    title: header,
+    key,
+    align: format === "quantity" ? "end" as const : "start" as const,
+  }));
+}
+const reservationHeaders = materialHistoryHeaders(reservationReportColumns);
 const productOilHintNeedsAttention = computed(
   () => isProductModule.value && dialog.value && productNameLooksLikeOil() && !Boolean(form.es_aceite),
 );
@@ -1127,14 +1190,15 @@ function hasUsedStock(item: any) {
 const movementsLoading = ref(false);
 const movementsError = ref<string | null>(null);
 const movementRows = ref<any[]>([]);
-const stockMovementHeaders = [
-  { title: "Documento", key: "documento" },
-  { title: "Fecha", key: "fecha_emision" },
-  { title: "Origen", key: "origen" },
-  { title: "Ingresó", key: "entrada", align: "end" as const },
-  { title: "Salió", key: "salida", align: "end" as const },
-  { title: "Responsable", key: "usuario_responsable" },
+const stockMovementReportColumns: ReportColumn[] = [
+  { header: "Documento", key: "documento", width: 20 },
+  { header: "Fecha", key: "fecha_emision", format: "date", width: 15 },
+  { header: "Origen", key: "origen", width: 21 },
+  { header: "Ingresó", key: "entrada", format: "quantity", width: 13 },
+  { header: "Salió", key: "salida", format: "quantity", width: 13 },
+  { header: "Responsable", key: "usuario_responsable", width: 25 },
 ];
+const stockMovementHeaders = materialHistoryHeaders(stockMovementReportColumns);
 
 const STOCK_TABLE_HEADER_TITLES: Record<string, string> = {
   stock_actual: "Stock actual",
@@ -1715,7 +1779,7 @@ function goToMovementDocument(item: any) {
   void router.push(movementDocumentRoute(item));
 }
 
-async function loadStockMovements(productoId: string, bodegaId: string) {
+async function loadStockMovements(productoId: string, bodegaId: string, requestId: number) {
   movementsLoading.value = true;
   movementsError.value = null;
   movementRows.value = [];
@@ -1732,6 +1796,7 @@ async function loadStockMovements(productoId: string, bodegaId: string) {
         },
       },
     );
+    if (requestId !== reservationRequestId) return;
     const payload = data?.data ?? data ?? {};
     movementRows.value = asArray(payload?.movements).map((row: any) => ({
       ...row,
@@ -1740,11 +1805,12 @@ async function loadStockMovements(productoId: string, bodegaId: string) {
       origen: resolveMovementOrigin(row?.concepto, row?.tipo_movimiento),
     }));
   } catch (e: any) {
+    if (requestId !== reservationRequestId) return;
     movementsError.value =
       e?.response?.data?.message ||
       "No se pudieron obtener los movimientos del material.";
   } finally {
-    movementsLoading.value = false;
+    if (requestId === reservationRequestId) movementsLoading.value = false;
   }
 }
 
@@ -1758,7 +1824,8 @@ async function openReservationDetail(item: any) {
     return;
   }
 
-  void loadStockMovements(productoId, bodegaId);
+  const requestId = ++reservationRequestId;
+  void loadStockMovements(productoId, bodegaId, requestId);
   reservationDialog.value = true;
   reservationLoading.value = true;
   reservationError.value = null;
@@ -1775,6 +1842,7 @@ async function openReservationDetail(item: any) {
         bodega_id: bodegaId,
       },
     });
+    if (requestId !== reservationRequestId) return;
     const payload = data?.data ?? data ?? {};
     reservationContext.productoLabel = String(
       payload?.producto_label || reservationContext.productoLabel || "",
@@ -1782,17 +1850,59 @@ async function openReservationDetail(item: any) {
     reservationContext.bodegaLabel = String(
       payload?.bodega_label || reservationContext.bodegaLabel || "",
     );
-    reservationContext.totalCantidad = Number(payload?.total_cantidad || 0);
+    reservationContext.totalCantidad = Number(payload?.total_cantidad_activa || 0);
     reservationContext.activeCount = Number(payload?.reservas_activas || 0);
     reservationRows.value = asArray(payload?.items).map((row: any) => ({
       ...row,
-      cantidad: Number(row?.cantidad || 0),
+      cantidad_pendiente: row.reserva_activa ? Number(row.cantidad || 0) : null,
+      cantidad_consumida: row.consumo_estado === "ANULADO"
+        ? "Anulado"
+        : row.cantidad_consumida == null
+          ? "Sin respaldo"
+          : Number(row.cantidad_consumida),
     }));
   } catch (e: any) {
+    if (requestId !== reservationRequestId) return;
     reservationError.value =
       e?.response?.data?.message || "No se pudo obtener el detalle de reservas.";
   } finally {
-    reservationLoading.value = false;
+    if (requestId === reservationRequestId) reservationLoading.value = false;
+  }
+}
+
+async function exportMaterialHistory(table: MaterialHistoryTable, format: MaterialHistoryFormat) {
+  const isReservation = table === "reservas";
+  const loading = isReservation ? reservationLoading : movementsLoading;
+  const rows = isReservation ? reservationRows.value : movementRows.value.map(row => ({
+    ...row,
+    documento: row.anulado ? `${row.documento || "Sin código"} (Anulado)` : row.documento,
+    salida: row.salida > 0 ? -row.salida : 0,
+  }));
+  if (loading.value || !rows.length || exportingMaterialHistory[table]) return;
+
+  const report: ReportDefinition = {
+    title: isReservation ? "Historial de reservas" : "Movimientos realizados",
+    fileName: `${table}-material`,
+    compactPdf: true,
+    summary: [
+      { label: "Material", value: reservationContext.productoLabel },
+      { label: "Bodega", value: reservationContext.bodegaLabel },
+    ],
+    sheets: [{
+      name: isReservation ? "Reservas" : "Movimientos",
+      rows,
+      columns: isReservation ? reservationReportColumns : stockMovementReportColumns,
+      fitColumnsToPage: true,
+    }],
+  };
+
+  exportingMaterialHistory[table] = format;
+  try {
+    await (format === "pdf" ? downloadReportPdf(report) : downloadReportExcel(report));
+  } catch {
+    ui.error("No se pudo descargar el historial del material.");
+  } finally {
+    exportingMaterialHistory[table] = null;
   }
 }
 
@@ -2076,6 +2186,18 @@ onMounted(async () => {
   display: grid;
   gap: 16px;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+}
+
+.material-history-toolbar,
+.material-history-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.material-history-toolbar {
+  justify-content: space-between;
 }
 
 /* El nombre del material es largo -- codigo, nombre y descripcion -- y en una
