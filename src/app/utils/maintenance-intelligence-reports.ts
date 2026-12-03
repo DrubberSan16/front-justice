@@ -61,6 +61,7 @@ export type ReportColumn = {
   format?:
     | "text"
     | "number"
+    | "quantity"
     | "currency"
     | "usd"
     | "date"
@@ -410,6 +411,9 @@ function formatColumnValueForPdf(
   value: unknown,
   format?: ReportColumn["format"],
 ): string {
+  if (format === "quantity" && typeof value === "number" && Number.isFinite(value)) {
+    return formatNumberForDisplay(value, 4);
+  }
   if (format === "horometer") {
     return formatHorometerForDisplay(value, { empty: "" });
   }
@@ -439,10 +443,16 @@ function formatCompartimientoSummary(value: unknown): string {
   return `${lines.length} compartimientos`;
 }
 
-function normalizeRows(rows: AnyRow[]) {
+function normalizeRows(rows: AnyRow[], columns?: ReportColumn[]) {
+  const quantityKeys = new Set(columns?.filter(column => column.format === "quantity").map(column => column.key));
   return rows.map((row) =>
     Object.fromEntries(
-      Object.entries(row).map(([key, value]) => [prettifyLabel(key), formatValue(value)]),
+      Object.entries(row).map(([key, value]) => [
+        prettifyLabel(key),
+        quantityKeys.has(key) && typeof value === "number" && Number.isFinite(value)
+          ? value
+          : formatValue(value),
+      ]),
     ),
   );
 }
@@ -585,16 +595,16 @@ function inferImageExtension(dataUrl: string, fallbackUrl = "") {
   return "jpeg";
 }
 
-function formatSheetValue(value: unknown) {
+function formatSheetValue(value: unknown, decimals?: number) {
   if (value === null || value === undefined) return "";
   // La celda de Excel guarda el numero ya redondeado a dos decimales: el
   // formato `#,##0.00` solo cambia como se ve, y sin redondear el dato la
   // barra de formulas seguiria mostrando los quince decimales.
-  if (typeof value === "number") return roundForDisplay(value);
+  if (typeof value === "number") return roundForDisplay(value, decimals);
   const raw = repairText(String(value)).trim();
   if (!raw) return "";
   if (/^-?\d+([.,]\d+)?$/.test(raw)) {
-    return roundForDisplay(Number(raw.replace(",", ".")));
+    return roundForDisplay(Number(raw.replace(",", ".")), decimals);
   }
   return raw;
 }
@@ -640,8 +650,8 @@ function applyCellFormat(cell: any, format: ReportColumn["format"]) {
     cell.alignment = { horizontal: "right", vertical: "middle" };
     return;
   }
-  if (format === "number") {
-    cell.numFmt = '#,##0.00';
+  if (format === "number" || format === "quantity") {
+    cell.numFmt = format === "quantity" ? '#,##0.0000' : '#,##0.00';
     cell.alignment = { horizontal: "right", vertical: "middle" };
     return;
   }
@@ -750,7 +760,7 @@ export async function buildReportExcelBlob(report: ReportDefinition) {
 
   for (const [groupIndex, group] of groups.entries()) {
     const resolvedSheets = group.sheets.map((sheet) => {
-      const rows = normalizeRows(sheet.rows);
+      const rows = normalizeRows(sheet.rows, sheet.columns);
       const safeRows = rows.length ? rows : [buildEmptyStateRow(sheet)];
       return { sheet, safeRows, columns: resolveColumns(sheet, safeRows) };
     });
@@ -1006,9 +1016,13 @@ export async function buildReportExcelBlob(report: ReportDefinition) {
         let estimatedLineCount = 1;
         columns.forEach((column, columnIndex) => {
           const cell = row.getCell(columnIndex + 1);
-          const formattedValue = formatSheetValue(resolveColumnValue(entry.row ?? {}, column));
+          const format = columnFormatForRow(entry.row ?? {}, column);
+          const formattedValue = formatSheetValue(
+            resolveColumnValue(entry.row ?? {}, column),
+            format === "quantity" ? 4 : undefined,
+          );
           cell.value = formattedValue;
-          applyCellFormat(cell, columnFormatForRow(entry.row ?? {}, column));
+          applyCellFormat(cell, format);
           cell.border = {
             top: { style: "thin", color: { argb: REPORT_THEME.border } },
             left: { style: "thin", color: { argb: REPORT_THEME.border } },
@@ -1333,7 +1347,7 @@ export async function buildReportPdfBlob(report: ReportDefinition) {
   let currentSectionId: string | null = null;
 
   for (const [index, sheet] of report.sheets.entries()) {
-    const rows = normalizeRows(sheet.rows);
+    const rows = normalizeRows(sheet.rows, sheet.columns);
     const safeRows = rows.length ? rows : [buildEmptyStateRow(sheet)];
     const columns = resolveColumns(sheet, safeRows);
     const previewColumnIndex = resolveColumnIndex(columns, sheet.media?.previewColumnKey);
