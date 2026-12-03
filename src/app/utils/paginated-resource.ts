@@ -1,4 +1,5 @@
 import { cachedGet } from "@/app/utils/request-cache";
+import { api } from "@/app/http/api";
 
 export function asArray(data: any): any[] {
   if (Array.isArray(data)) return data;
@@ -25,6 +26,7 @@ export async function fetchPaginatedResource(
     page?: number;
     limit?: number;
     cacheTtlMs?: number;
+    uncached?: boolean;
   },
 ) {
   const page = toPositiveInteger(options?.page, 1);
@@ -34,11 +36,10 @@ export async function fetchPaginatedResource(
     page,
     limit,
   };
-  const { data } = await cachedGet(
-    endpoint,
-    { params: requestParams },
-    { ttlMs: Number(options?.cacheTtlMs ?? 0) },
-  );
+  const config = { params: requestParams };
+  const { data } = options?.uncached
+    ? await api.get(endpoint, config)
+    : await cachedGet(endpoint, config, { ttlMs: Number(options?.cacheTtlMs ?? 0) });
 
   const rows = asArray(data);
   const pagination = getPaginationMeta(data);

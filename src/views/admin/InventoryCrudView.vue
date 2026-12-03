@@ -80,6 +80,9 @@
           clearable
         />
       </v-col>
+      <v-col v-if="isSucursalModule" cols="12" sm="6" md="3">
+        <v-checkbox v-model="showDeleted" label="Mostrar eliminadas" density="compact" hide-details />
+      </v-col>
       <template v-if="isProductModule">
         <v-col cols="12" sm="6" md="3">
           <v-select v-model="productStatusFilter" :items="recordStatusOptions" label="Estado" variant="outlined" density="compact" clearable />
@@ -176,8 +179,13 @@
           {{ hasUsedStock(item) ? "Tiene material usado" : "Sin material usado" }}
         </span>
       </template>
+      <template v-if="isSucursalModule" #item.status="{ item }">
+        <v-chip v-if="isDeletedSucursal(item)" size="small" variant="tonal">Eliminada</v-chip>
+        <span v-else>{{ item.status }}</span>
+      </template>
       <template #item.actions="{ item }">
         <RowActionsMenu
+          v-if="!isDeletedSucursal(item)"
           :actions="rowActions(item)"
           @select="(key) => runRowAction(key, item)"
         />
@@ -570,6 +578,8 @@ const canPurgeModule = computed(() => Boolean(moduleConfig.value) && isSuperAdmi
 const canViewCosts = computed(() => canViewMaterialCosts(auth.user));
 const isStockBodegaModule = computed(() => moduleConfig.value?.key === "stock-bodega");
 const isWarehouseModule = computed(() => moduleConfig.value?.key === "bodegas");
+const isSucursalModule = computed(() => moduleConfig.value?.key === "sucursales");
+const showDeleted = ref(false);
 const isThirdPartyModule = computed(() => moduleConfig.value?.key === "terceros");
 const isProductModule = computed(() => moduleConfig.value?.key === "productos");
 const records = ref<any[]>([]);
@@ -664,7 +674,7 @@ const stockLevelFilterOptions = [
   { title: "Sobre máximo", value: "SOBRE_MAXIMO" },
 ];
 const hasActiveTableFilters = computed(() =>
-  [
+  showDeleted.value || [
     search.value,
     stockWarehouseFilter.value,
     stockProductFilter.value,
@@ -1019,12 +1029,13 @@ async function fetchRecords(skipLoading = false) {
   if (!canRead.value) return;
   if (!skipLoading) loading.value = true;
   error.value = null;
+  const requestId = ++stockBodegaRequestId;
   try {
-    const requestId = ++stockBodegaRequestId;
     const response = await fetchPaginatedResource(
       moduleConfig.value.endpoint,
       {
         search: search.value.trim() || undefined,
+        ...(isSucursalModule.value && showDeleted.value ? { includeDeleted: true } : {}),
         status: isProductModule.value
           ? productStatusFilter.value || undefined
           : undefined,
@@ -1062,15 +1073,17 @@ async function fetchRecords(skipLoading = false) {
       {
         page: serverPage.value,
         limit: serverItemsPerPage.value,
+        uncached: isSucursalModule.value && showDeleted.value,
       },
     );
     if (requestId !== stockBodegaRequestId) return;
     records.value = response.data;
     serverTotalItems.value = Number(response.pagination.total || 0);
   } catch (e: any) {
+    if (requestId !== stockBodegaRequestId) return;
     error.value = e?.response?.data?.message || "No se pudieron cargar registros.";
   } finally {
-    if (!skipLoading) loading.value = false;
+    if (requestId === stockBodegaRequestId) loading.value = false;
   }
 }
 
@@ -1248,7 +1261,12 @@ function hasRowActions() {
   return isStockBodegaModule.value || canEdit.value || canDelete.value;
 }
 
+function isDeletedSucursal(item: any) {
+  return isSucursalModule.value && item?._raw?.is_deleted === true;
+}
+
 function runRowAction(key: string, item: any) {
+  if (isDeletedSucursal(item)) return;
   if (key === "detail") return void openReservationDetail(item);
   if (key === "edit") return void openEdit(item?._raw ?? item);
   if (key === "delete") return openDelete(item?._raw ?? item);
@@ -2032,6 +2050,7 @@ function applyFilters() {
 }
 
 function clearFilters() {
+  showDeleted.value = false;
   search.value = "";
   stockWarehouseFilter.value = "";
   stockProductFilter.value = "";
@@ -2051,9 +2070,19 @@ function refreshRecords() {
   void fetchRecords();
 }
 
+watch(showDeleted, () => {
+  if (!isSucursalModule.value) return;
+  records.value = [];
+  serverTotalItems.value = 0;
+  serverPage.value = 1;
+  void fetchRecords();
+});
+
 watch(
   () => props.moduleKey,
   async () => {
+    showDeleted.value = false;
+    records.value = [];
     if (!moduleConfig.value) return;
     if (stockBodegaFetchTimer) {
       clearTimeout(stockBodegaFetchTimer);
