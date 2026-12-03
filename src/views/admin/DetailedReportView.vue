@@ -137,6 +137,23 @@
           />
 
           <KpiInsightCard
+            title="Proyección de cambios de aceite"
+            subtitle="Galones estimados por central"
+            icon="mdi-calendar-clock"
+            :accent="seriesColor(1, isDark)"
+            :value="oilForecastValue"
+            value-caption="galones con respaldo"
+            :helper="oilForecastSummaryLabel"
+            :points="oilForecastPoints"
+            :loading="oilForecastLoading"
+            :empty-text="oilForecastFailed ? 'No se pudo cargar la proyección.' : 'Sin galones estimados para graficar.'"
+            action-label="Abrir proyección de aceite"
+            interactive
+            @action="openOilForecast()"
+            @point="openOilForecast($event.key)"
+          />
+
+          <KpiInsightCard
             title="Inventario del período"
             subtitle="Entradas y salidas del Kardex"
             icon="mdi-package-variant-closed"
@@ -225,7 +242,7 @@
               @click="closeSectionWorkspace"
             />
             <div class="section-workspace__heading">
-              <span>Detalle del período · {{ sectionWorkspace === 'rotation' ? rotationRangeLabel : rangeLabel }}</span>
+              <span>Detalle del período · {{ workspaceRangeLabel }}</span>
               <h2>{{ activeSectionWorkspace.title }}</h2>
             </div>
             <v-spacer />
@@ -243,6 +260,17 @@
         :range="rotationRange"
         :initial-warehouse="rotationWarehouseId"
         :show-costs="canViewCosts"
+      />
+      <OilChangeForecastDetail
+        v-if="sectionWorkspace === 'oil-forecast'"
+        :today="today"
+        :range="oilForecastRange"
+        :snapshot="oilForecast"
+        :loading="oilForecastLoading"
+        :failed="oilForecastFailed"
+        :show-costs="canViewCosts"
+        :initial-central="oilForecastCentral"
+        @apply-range="oilForecastRange = $event"
       />
       <section v-if="sectionWorkspace === 'orders'" class="simple-section simple-section--workspace" aria-labelledby="orders-title">
         <div class="section-title-row">
@@ -1870,6 +1898,8 @@ import KpiCardRail from "@/components/dashboard/KpiCardRail.vue";
 import KpiInsightCard from "@/components/dashboard/KpiInsightCard.vue";
 import InventoryRotationDetail from "@/components/dashboard/InventoryRotationDetail.vue";
 import { loadInventoryRotation, type RotationRange, type RotationSnapshot } from "@/app/utils/inventory-rotation";
+import OilChangeForecastDetail from "@/components/dashboard/OilChangeForecastDetail.vue";
+import { forecastRange, forecastTotals, loadOilForecast, type ForecastSnapshot } from "@/app/utils/oil-change-forecast";
 import SectionExportButtons from "@/components/ui/SectionExportButtons.vue";
 import ReportPreviewDialogs from "@/components/ui/ReportPreviewDialogs.vue";
 import { useReportPreview } from "@/app/utils/report-preview";
@@ -1917,6 +1947,7 @@ type StatusKey =
 type SectionWorkspaceKey =
   | "orders"
   | "oil"
+  | "oil-forecast"
   | "priming"
   | "inventory"
   | "rotation"
@@ -2009,6 +2040,56 @@ const CONTROL_STATUS_OPTIONS = [
   { title: "OT abiertas o en proceso", value: "open" },
 ];
 const branchScope = useBranchScopeStore();
+const oilForecastRange = ref(forecastRange(today, "1-mes"));
+const oilForecastCentral = ref<string | null>(null);
+const oilForecast = ref<ForecastSnapshot | null>(null);
+const oilForecastLoading = ref(false);
+const oilForecastFailed = ref(false);
+const oilForecastRangeLabel = computed(() =>
+  [oilForecastRange.value.desde, oilForecastRange.value.hasta].map(value => formatAppDateOnly(value)).join(" – "),
+);
+const oilForecastTotal = computed(() => forecastTotals(oilForecast.value?.filas ?? []));
+const oilForecastValue = computed(() => !oilForecast.value ||
+  (oilForecastTotal.value.cambios > 0 && oilForecastTotal.value.sinGalones === oilForecastTotal.value.cambios)
+  ? "—" : formatNumberForDisplay(oilForecastTotal.value.galones),
+);
+const oilForecastSummaryLabel = computed(() => oilForecast.value
+  ? [formatCountForDisplay(oilForecastTotal.value.cambios) + " cambios", oilForecastRangeLabel.value].join(" · ")
+  : oilForecastRangeLabel.value,
+);
+const oilForecastPoints = computed(() => {
+  const totals = new Map<string, { key: string; label: string; value: number }>();
+  for (const row of oilForecast.value?.filas ?? []) {
+    if (row.galones_estimados == null || row.galones_estimados <= 0) continue;
+    const key = row.central_id ?? "sin-central";
+    const point = totals.get(key) ?? { key, label: row.central, value: 0 };
+    point.value += row.galones_estimados;
+    totals.set(key, point);
+  }
+  return [...totals.values()].sort((a, b) => b.value - a.value).slice(0, 5)
+    .map(point => ({ ...point, valueLabel: formatNumberForDisplay(point.value) + " gal" }));
+});
+watch(
+  [oilForecastRange, () => branchScope.effectiveSelectedSucursalId, canAccess],
+  async ([range, , access], _, onCleanup) => {
+    oilForecast.value = null;
+    oilForecastFailed.value = false;
+    oilForecastLoading.value = false;
+    if (!access) return;
+    const request = new AbortController();
+    onCleanup(() => request.abort());
+    oilForecastLoading.value = true;
+    try {
+      const result = await loadOilForecast(range, request.signal);
+      if (!request.signal.aborted) oilForecast.value = result;
+    } catch {
+      if (!request.signal.aborted) oilForecastFailed.value = true;
+    } finally {
+      if (!request.signal.aborted) oilForecastLoading.value = false;
+    }
+  },
+  { immediate: true },
+);
 const rotationRange = ref<RotationRange>({ desde: startDate.value, hasta: endDate.value });
 const rotationRangeLabel = computed(() =>
   [rotationRange.value.desde, rotationRange.value.hasta].map(value => formatAppDateOnly(value)).join(" – "),
@@ -2114,6 +2195,7 @@ const sectionWorkspaceOpen = computed({
 const SECTION_WORKSPACES: Record<SectionWorkspaceKey, { title: string }> = {
   orders: { title: "Órdenes de trabajo" },
   oil: { title: "Control de cebado y aceite" },
+  "oil-forecast": { title: "Proyección de cambios de aceite" },
   priming: { title: "Control de cebado y aceite" },
   inventory: { title: "Inventario del período" },
   rotation: { title: "Rotación de inventario por bodega" },
@@ -2125,6 +2207,11 @@ const activeSectionWorkspace = computed(
     SECTION_WORKSPACES[sectionWorkspace.value ?? "orders"] ??
     SECTION_WORKSPACES.orders,
 );
+const workspaceRangeLabel = computed(() => {
+  if (sectionWorkspace.value === "oil-forecast") return oilForecastRangeLabel.value;
+  if (sectionWorkspace.value === "rotation") return rotationRangeLabel.value;
+  return rangeLabel.value;
+});
 
 function openSectionWorkspace(section: SectionWorkspaceKey) {
   if (section === "maintenance-cost" && !canViewCosts.value) return;
@@ -2138,6 +2225,11 @@ function closeSectionWorkspace() {
 function openRotation(warehouseId?: string) {
   rotationWarehouseId.value = warehouseId ?? null;
   openSectionWorkspace("rotation");
+}
+
+function openOilForecast(centralId?: string) {
+  oilForecastCentral.value = centralId ?? null;
+  openSectionWorkspace("oil-forecast");
 }
 
 const inventoryHeaders = computed(() => [
