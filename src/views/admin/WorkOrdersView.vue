@@ -333,7 +333,7 @@
           v-if="canPersistHeader"
           variant="tonal"
           :loading="savingHeader"
-          :disabled="savingHeader || loadingCatalogs || isReadOnlyWorkflow"
+          :disabled="savingHeader || reservingConsumos || loadingCatalogs || isReadOnlyWorkflow"
           @click="saveAll"
         >
           Guardar
@@ -1275,6 +1275,9 @@
               Esta es una OT nueva: la reserva de materiales se guardará junto con la orden de
               trabajo al presionar Guardar.
             </v-alert>
+            <v-alert v-if="canCreateConsumo && hasMaterialIssue" type="info" variant="tonal" density="comfortable" class="mb-3">
+              La OT ya tiene un egreso. Puedes solicitar materiales o cantidades adicionales. El correo incluirá solo lo añadido.
+            </v-alert>
             <v-row v-if="canCreateConsumo" dense class="pt-2">
               <v-col cols="12" md="4">
                 <v-text-field
@@ -1295,7 +1298,7 @@
                   label="Bodega"
                   clearable
                   variant="outlined"
-                  :disabled="loadingCatalogs"
+                  :disabled="loadingCatalogs || reservingConsumos"
                 />
               </v-col>
               <v-col cols="12" md="4">
@@ -1309,7 +1312,7 @@
                   variant="outlined"
                   clearable
                   no-filter
-                  :disabled="!effectiveConsumoWarehouseId || loadingCatalogs"
+                  :disabled="!effectiveConsumoWarehouseId || loadingCatalogs || reservingConsumos"
                   :loading="loadingConsumoProducts"
                   :hint="consumoProductHint"
                   persistent-hint
@@ -1345,20 +1348,20 @@
                   </div>
                 </div>
               </v-col>
-              <v-col cols="12" md="2"><v-text-field v-model="consumoForm.cantidad" label="Cantidad" type="number" variant="outlined" /></v-col>
+              <v-col cols="12" md="2"><v-text-field v-model="consumoForm.cantidad" label="Cantidad" type="number" variant="outlined" :disabled="reservingConsumos" /></v-col>
               <v-col v-if="canViewCosts" cols="12" md="2">
                 <v-text-field v-model="consumoForm.costo_unitario" label="Costo de Inventario"
                   variant="outlined" readonly :loading="consumoCostReference.loading.value"
                   :hint="consumoCostReference.error.value || 'Automático al guardar'" persistent-hint />
               </v-col>
-              <v-col cols="12" md="12"><v-text-field v-model="consumoForm.observacion" label="Observación" variant="outlined" /></v-col>
+              <v-col cols="12" md="12"><v-text-field v-model="consumoForm.observacion" label="Observación" variant="outlined" :disabled="reservingConsumos" /></v-col>
             </v-row>
             <div v-if="canCreateConsumo" class="d-flex justify-end mb-3">
               <v-btn
                 color="primary"
                 variant="tonal"
                 prepend-icon="mdi-playlist-plus"
-                :disabled="!effectiveConsumoWarehouseId"
+                :disabled="!effectiveConsumoWarehouseId || reservingConsumos"
                 @click="addConsumoDraftLine"
               >
                 Agregar a la lista
@@ -1425,8 +1428,8 @@
               </v-data-table>
             </div>
             <div v-if="canCreateConsumo" class="d-flex justify-end mb-3">
-              <v-btn class="wo-btn-wrap" color="primary" :loading="!editingId && savingHeader" @click="reserveMaterials">
-                {{ editingId ? "Reservar materiales" : "Guardar OT y reservar materiales" }}{{
+              <v-btn class="wo-btn-wrap" color="primary" :loading="reservingConsumos || (!editingId && savingHeader)" :disabled="savingHeader" @click="reserveMaterials">
+                {{ editingId ? (hasMaterialIssue ? "Solicitar materiales adicionales" : "Reservar materiales") : "Guardar OT y reservar materiales" }}{{
                   pendingConsumoCount ? ` (${pendingConsumoCount})` : ""
                 }}
               </v-btn>
@@ -1444,15 +1447,24 @@
               <template #item.subtotal="{ item }">{{ formatDecimalValue((item.raw ?? item).subtotal || 0) }}</template>
               <template #item.actions="{ item }">
                 <v-btn
-                  v-if="canAnnulDocuments && consumoActionMode(asAny(item)?._raw ?? asAny(item)?.raw ?? asAny(item))"
+                  v-if="canEditExistingConsumos"
+                  size="small"
+                  variant="text"
+                  prepend-icon="mdi-pencil-outline"
+                  @click="openConsumoEditor(asAny(item)?._raw ?? asAny(item)?.raw ?? asAny(item))"
+                >
+                  Editar
+                </v-btn>
+                <v-btn
+                  v-if="canEditExistingConsumos && canAnnulDocuments"
                   color="error"
                   size="small"
                   variant="tonal"
                   prepend-icon="mdi-delete-outline"
                   :loading="removingConsumoId === String((asAny(item)?._raw ?? asAny(item)?.raw ?? asAny(item))?.id || '')"
-                  @click="removeOrReduceConsumo(asAny(item)?._raw ?? asAny(item)?.raw ?? asAny(item))"
+                  @click="removeConsumo(asAny(item)?._raw ?? asAny(item)?.raw ?? asAny(item))"
                 >
-                  {{ consumoActionLabel(asAny(item)?._raw ?? asAny(item)?.raw ?? asAny(item)) }}
+                  Eliminar
                 </v-btn>
               </template>
               <template #no-data>
@@ -1965,6 +1977,22 @@
         >
           Registrar
         </v-btn>
+      </v-card-actions>
+    </v-card>
+  </v-dialog>
+
+  <v-dialog v-model="consumoEditor.open" :persistent="consumoEditor.saving" max-width="520">
+    <v-card>
+      <v-card-title>Editar consumo</v-card-title>
+      <v-card-text>
+        <p class="mb-4">{{ consumoEditor.producto }}</p>
+        <v-text-field v-model="consumoEditor.cantidad" label="Cantidad solicitada" type="number" min="0.000001" step="0.000001" variant="outlined" :disabled="consumoEditor.saving" />
+        <v-text-field v-model="consumoEditor.observacion" label="Observación" variant="outlined" :disabled="consumoEditor.saving" />
+      </v-card-text>
+      <v-card-actions>
+        <v-spacer />
+        <v-btn :disabled="consumoEditor.saving" @click="consumoEditor.open = false">Cancelar</v-btn>
+        <v-btn color="primary" :loading="consumoEditor.saving" @click="saveConsumoEdit">Guardar consumo</v-btn>
       </v-card-actions>
     </v-card>
   </v-dialog>
@@ -2530,6 +2558,8 @@ const taskRows = ref<any[]>([]);
 const attachmentRows = ref<any[]>([]);
 const localConsumos = ref<any[]>([]);
 const removingConsumoId = ref("");
+const reservingConsumos = ref(false);
+const consumoEditor = reactive({ open: false, saving: false, id: "", producto: "", cantidad: "", observacion: "" });
 const localIssues = ref<any[]>([]);
 const localScraps = ref<any[]>([]);
 const localHistory = ref<any[]>([]);
@@ -2695,7 +2725,7 @@ const perms = computed(() =>
     menuStore.tree,
     isProjectMode.value
       ? ["work-orders-proyecto", "OT. Proyecto", "OT Proyecto"]
-      : ["Work Orders", "Ordenes de trabajo", "Órdenes de trabajo", "OT"],
+      : ["work-orders", "ordenes-de-trabajo", "ordenes-trabajo", "ot"],
   ),
 );
 const canCreate = computed(() => perms.value.isCreated);
@@ -3061,11 +3091,18 @@ const canCreateConsumo = computed(() => {
   if (!EDITABLE_WORKFLOWS.includes(normalizedWorkflow.value)) return false;
   if (!editingId.value) return true;
   return (
-    canCloseOrVoidCurrent.value &&
+    perms.value.isReaded && canEdit.value &&
     EDITABLE_WORKFLOWS.includes(workOrderDetailWorkflow.value) &&
     !isReadOnlyWorkflow.value
   );
 });
+const hasMaterialIssue = computed(() =>
+  currentWorkOrderRecord.value?.has_material_issue === true ||
+  localIssues.value.length > 0 || consumoRows.value.some((row) => row.cantidad_emitida > 0),
+);
+const canEditExistingConsumos = computed(() =>
+  Boolean(editingId.value) && canCreateConsumo.value && !hasMaterialIssue.value && !loadingDetails.value,
+);
 /**
  * La salida de material es un acto de bodega: mueve stock y genera kardex.
  * Quien levanta la OT reserva el material, pero no lo saca.
@@ -3454,7 +3491,7 @@ const consumoHeaders = computed(() => {
     );
   }
   base.push({ title: "Observación", key: "observacion" } as any);
-  if (canAnnulDocuments.value) {
+  if (canEditExistingConsumos.value) {
     base.push({ title: "Acciones", key: "actions", sortable: false } as any);
   }
   return base;
@@ -8211,11 +8248,12 @@ async function createConsumos(
     );
   }
   if (!editingId.value) return ui.error("Guarda primero la cabecera de la OT para registrar consumos.");
-  if (!lines.length) return;
+  if (!lines.length || reservingConsumos.value) return;
   const refreshAfterSave = options?.refreshAfterSave ?? true;
   const showToast = options?.showToast ?? true;
   const throwOnError = options?.throwOnError ?? false;
 
+  reservingConsumos.value = true;
   try {
     await api.post(`/kpi_maintenance/work-orders/${editingId.value}/consumos/batch`, {
       items: lines.map(toConsumoPayload),
@@ -8238,50 +8276,58 @@ async function createConsumos(
       throw new Error(errorMessage);
     }
     ui.error(errorMessage);
+  } finally {
+    reservingConsumos.value = false;
   }
 }
 
-function consumoActionMode(item: any): "delete" | "reduce" | null {
-  const issued = toPositiveNumber(item?.cantidad_emitida);
-  const pending = toPositiveNumber(item?.cantidad_pendiente);
-  if (issued <= 0) return "delete";
-  if (pending > 0) return "reduce";
-  return null;
+function openConsumoEditor(item: any) {
+  if (!canEditExistingConsumos.value || !item?.id) return;
+  Object.assign(consumoEditor, {
+    open: true,
+    id: String(item.id),
+    producto: item.producto_label || item.producto_nombre || item.producto_id,
+    cantidad: String(item.cantidad ?? ""),
+    observacion: String(item.observacion ?? ""),
+  });
 }
 
-function consumoActionLabel(item: any) {
-  return consumoActionMode(item) === "reduce" ? "Restar pendiente" : "Eliminar";
+async function saveConsumoEdit() {
+  if (!canEditExistingConsumos.value || consumoEditor.saving) return;
+  const cantidad = Number(consumoEditor.cantidad);
+  if (!Number.isFinite(cantidad) || cantidad < 0.000001 || Number(cantidad.toFixed(6)) !== cantidad) {
+    return ui.error("Ingresa una cantidad positiva con hasta seis decimales.");
+  }
+  consumoEditor.saving = true;
+  try {
+    await api.patch(`/kpi_maintenance/work-orders/${editingId.value}/consumos/${consumoEditor.id}`, {
+      cantidad,
+      observacion: consumoEditor.observacion.trim(),
+    });
+    consumoEditor.open = false;
+    await loadDetailData();
+    ui.success("Consumo actualizado.");
+  } catch (error: any) {
+    ui.error(error?.response?.data?.message || "No se pudo editar el consumo.");
+  } finally {
+    consumoEditor.saving = false;
+  }
 }
 
-async function removeOrReduceConsumo(item: any) {
+async function removeConsumo(item: any) {
   if (!canAnnulDocuments.value) {
     return ui.error(ANNULMENT_PERMISSION_MESSAGE);
   }
+  if (!canEditExistingConsumos.value) return;
   if (!editingId.value || !item?.id || removingConsumoId.value) return;
-  const mode = consumoActionMode(item);
-  if (!mode) {
-    return ui.error("No se puede modificar un consumo cuya cantidad ya fue emitida completamente.");
-  }
-
-  const issued = toPositiveNumber(item?.cantidad_emitida);
-  const pending = toPositiveNumber(item?.cantidad_pendiente);
   const rowQuantity = toPositiveNumber(item?.cantidad);
-  const reduction = Math.min(rowQuantity, pending);
-  const message = mode === "delete"
-    ? `¿Eliminar la solicitud de ${rowQuantity.toFixed(2)} para ${item?.producto_label || "este material"}?`
-    : `Este material tiene una salida parcial de ${issued.toFixed(2)}. ¿Restar ${reduction.toFixed(2)} de la cantidad que aún está pendiente?`;
+  const message = `¿Eliminar la solicitud de ${formatDecimalValue(rowQuantity)} para ${item?.producto_label || "este material"}?`;
   if (!window.confirm(message)) return;
 
   removingConsumoId.value = String(item.id);
   try {
-    const baseUrl = `/kpi_maintenance/work-orders/${editingId.value}/consumos/${item.id}`;
-    if (mode === "delete") {
-      await api.delete(baseUrl);
-      ui.success("Consumo eliminado y reserva liberada.");
-    } else {
-      await api.patch(`${baseUrl}/reduce`, { cantidad_restar: reduction });
-      ui.success("Se restó únicamente la cantidad pendiente del consumo.");
-    }
+    await api.delete(`/kpi_maintenance/work-orders/${editingId.value}/consumos/${item.id}`);
+    ui.success("Consumo eliminado y reserva liberada.");
     await loadDetailData();
   } catch (e: any) {
     ui.error(e?.response?.data?.message || "No se pudo modificar el consumo.");
