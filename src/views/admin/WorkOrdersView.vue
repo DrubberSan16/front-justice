@@ -1277,7 +1277,7 @@
             </v-alert>
             <v-alert v-if="canCreateConsumo && hasMaterialIssue" type="info" variant="tonal" density="comfortable" class="mb-3">
               <template v-if="canAdjustByMaterial">
-                Si el material ya tiene salida, solo puedes añadir cantidad. Si no tiene salida, puedes editarlo o quitarlo.
+                Puedes añadir cantidades o editar lo pendiente. Si ya hubo una entrega, la cantidad solicitada debe cubrir lo entregado. Solo puedes quitar materiales sin salida.
               </template>
               <template v-else>La OT ya tiene un egreso. Puedes solicitar materiales o cantidades adicionales. El correo incluirá solo lo añadido.</template>
             </v-alert>
@@ -1450,13 +1450,22 @@
               <template #item.subtotal="{ item }">{{ formatDecimalValue((item.raw ?? item).subtotal || 0) }}</template>
               <template #item.actions="{ item }">
                 <v-btn
-                  v-if="actionsForConsumo(item).add || actionsForConsumo(item).edit"
+                  v-if="actionsForConsumo(item).add"
                   size="small"
                   variant="text"
-                  :prepend-icon="actionsForConsumo(item).add ? 'mdi-plus' : 'mdi-pencil-outline'"
-                  @click="openConsumoEditor(consumoSource(item))"
+                  prepend-icon="mdi-plus"
+                  @click="openConsumoEditor(consumoSource(item), true)"
                 >
-                  {{ actionsForConsumo(item).add ? "Añadir" : "Editar" }}
+                  Añadir
+                </v-btn>
+                <v-btn
+                  v-if="actionsForConsumo(item).edit"
+                  size="small"
+                  variant="text"
+                  prepend-icon="mdi-pencil-outline"
+                  @click="openConsumoEditor(consumoSource(item), false)"
+                >
+                  Editar
                 </v-btn>
                 <v-btn
                   v-if="actionsForConsumo(item).remove"
@@ -1989,19 +1998,35 @@
       <v-card-title>{{ consumoEditor.add ? "Añadir cantidad" : "Editar consumo" }}</v-card-title>
       <v-card-text>
         <p class="mb-4">{{ consumoEditor.producto }}</p>
-        <p v-if="consumoEditor.add" class="mb-3">
+        <p v-if="consumoEditor.issued > 0" class="mb-3">
           Reservado {{ formatDecimalValue(consumoEditor.reserved) }} · Emitido {{ formatDecimalValue(consumoEditor.issued) }}
         </p>
-        <v-text-field v-model="consumoEditor.cantidad" :label="consumoEditor.add ? 'Cantidad adicional' : 'Cantidad solicitada'" type="number" min="0.000001" step="0.000001" variant="outlined" :disabled="consumoEditor.saving" />
+        <v-text-field
+          v-model="consumoEditor.cantidad"
+          :label="consumoEditor.add ? 'Cantidad adicional' : 'Cantidad solicitada'"
+          type="number" :min="minimumQuantity" step="0.000001" variant="outlined"
+          :disabled="consumoEditor.saving"
+          :error-messages="belowMinimum ? ['La cantidad mínima de esta fila es ' + minimumQuantity + '.'] : []"
+        />
+        <template v-if="!consumoEditor.add && consumoEditor.issued > 0">
+          <v-btn
+            v-if="consumoEditor.reserved - consumoEditor.issued < consumoEditor.previous"
+            variant="tonal" size="small" :disabled="consumoEditor.saving"
+            @click="consumoEditor.cantidad = String(minimumQuantity)"
+          >Quitar pendiente</v-btn>
+          <p v-if="requestedQuantity !== null && !belowMinimum" class="mt-3">
+            Pendiente después de guardar {{ formatDecimalValue(Math.max(0, consumoEditor.reserved - consumoEditor.issued + requestedQuantity - consumoEditor.previous)) }}
+          </p>
+        </template>
         <p v-if="consumoEditor.add && requestedQuantity !== null">
           Nuevo total reservado {{ formatDecimalValue(consumoEditor.reserved + Number(consumoEditor.cantidad)) }}
         </p>
-        <v-text-field v-if="!consumoEditor.add" v-model="consumoEditor.observacion" label="Observación" variant="outlined" :disabled="consumoEditor.saving" />
+        <v-text-field v-if="!consumoEditor.add && !consumoEditor.issued" v-model="consumoEditor.observacion" label="Observación" variant="outlined" :disabled="consumoEditor.saving" />
       </v-card-text>
       <v-card-actions>
         <v-spacer />
         <v-btn :disabled="consumoEditor.saving" @click="consumoEditor.open = false">Cancelar</v-btn>
-        <v-btn color="primary" :loading="consumoEditor.saving" @click="saveConsumoEdit">Guardar consumo</v-btn>
+        <v-btn color="primary" :loading="consumoEditor.saving" :disabled="!canSaveConsumo" @click="saveConsumoEdit">Guardar consumo</v-btn>
       </v-card-actions>
     </v-card>
   </v-dialog>
@@ -2313,7 +2338,7 @@
 </template>
 
 <script setup lang="ts">
-import { consumptionActions, requestedConsumptionQuantity } from "@/app/utils/work-order-consumption";
+import { consumptionActions, minimumConsumptionQuantity, requestedConsumptionQuantity } from "@/app/utils/work-order-consumption";
 import { equipmentAtWorkOrder } from "@/app/utils/equipment-display";
 import { operatorMaintenanceKindForEquipment } from "@/app/utils/operator-work-order-kind";
 import { fetchCanonicalWorkOrderReport, consolidateCanonicalWorkOrderReports } from "@/app/utils/canonical-work-order-report";
@@ -2576,6 +2601,13 @@ const consumoEditor = reactive({
 const requestedQuantity = computed(() => requestedConsumptionQuantity(
   consumoEditor.cantidad, consumoEditor.previous, consumoEditor.add,
 ));
+const minimumQuantity = computed(() => consumoEditor.add || !consumoEditor.issued
+  ? 0.000001
+  : minimumConsumptionQuantity(consumoEditor.previous, consumoEditor.reserved, consumoEditor.issued));
+const belowMinimum = computed(() => !consumoEditor.add && consumoEditor.issued > 0 &&
+  consumoEditor.cantidad !== "" && Number(consumoEditor.cantidad) < minimumQuantity.value);
+const canSaveConsumo = computed(() => requestedQuantity.value !== null && !belowMinimum.value &&
+  (!consumoEditor.issued || requestedQuantity.value !== consumoEditor.previous));
 const localIssues = ref<any[]>([]);
 const localScraps = ref<any[]>([]);
 const localHistory = ref<any[]>([]);
@@ -8308,9 +8340,9 @@ async function createConsumos(
   }
 }
 
-function openConsumoEditor(item: any) {
-  const { add, edit } = actionsForConsumo(item);
-  if ((!add && !edit) || !item?.id) return;
+function openConsumoEditor(item: any, add: boolean) {
+  const actions = actionsForConsumo(item);
+  if (!item?.id || !(add ? actions.add : actions.edit)) return;
   Object.assign(consumoEditor, {
     open: true,
     id: String(item.id),
@@ -8319,7 +8351,7 @@ function openConsumoEditor(item: any) {
     previous: Number(item.cantidad),
     reserved: Number(item.cantidad_reservada),
     issued: Number(item.cantidad_emitida),
-    cantidad: add ? "" : String(item.cantidad ?? ""),
+    cantidad: add ? "" : String(Number(item.cantidad)),
     observacion: String(item.observacion ?? ""),
   });
 }
@@ -8330,12 +8362,13 @@ async function saveConsumoEdit() {
   if (cantidad === null) {
     return ui.error("Ingresa una cantidad positiva con hasta seis decimales.");
   }
+  if (!canSaveConsumo.value) return;
   consumoEditor.saving = true;
   try {
     await api.patch(`/kpi_maintenance/work-orders/${editingId.value}/consumos/${consumoEditor.id}`, {
       cantidad,
       cantidad_anterior: consumoEditor.previous,
-      ...(consumoEditor.add ? {} : { observacion: consumoEditor.observacion.trim() }),
+      ...(consumoEditor.issued > 0 ? {} : { observacion: consumoEditor.observacion.trim() }),
     });
     consumoEditor.open = false;
     await loadDetailData();
