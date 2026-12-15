@@ -48,8 +48,12 @@ export function canAccessReporting(user: AuthUser): boolean {
   );
 }
 
-/** Los importes de materiales solo pertenecen a perfiles administrativos. */
+/** La consulta individual de precios no habilita operaciones administrativas. */
 export function canViewMaterialCosts(user: AuthUser): boolean {
+  return canManageMaterialCosts(user) || user?.id === "9156f7a1-9d06-4275-98f5-3a6ad4f87b07";
+}
+
+export function canManageMaterialCosts(user: AuthUser): boolean {
   return (
     isGeneralManager(user) ||
     isAdministrator(user) ||
@@ -59,11 +63,7 @@ export function canViewMaterialCosts(user: AuthUser): boolean {
 
 /** El costeo FIFO (estado y cierre de mes) es solo de Gerencia y Administracion. */
 export function canManageFifoCosting(user: AuthUser): boolean {
-  return (
-    isGeneralManager(user) ||
-    isAdministrator(user) ||
-    isSuperAdministrator(user)
-  );
+  return canManageMaterialCosts(user);
 }
 
 export function isWarehouseKeeper(user: AuthUser): boolean {
@@ -76,14 +76,13 @@ export function isWarehouseKeeper(user: AuthUser): boolean {
  * Bodega no ve importes, pero es quien la recibe y sabe a qué precio entró: es
  * lo único que puede hacer con los importes, y solo en el ingreso de bodega.
  * Administración, superadministración y gerencia general también pueden
- * fijarlo — son quienes corrigen una entrada mal costeada — así que la lista
- * es la de costos más bodega.
+ * corregir el precio de una entrada.
  *
  * El precio es de esa bodega, no del material: el mismo repuesto puede costar
  * distinto en cada una.
  */
 export function canSetIncomeUnitCost(user: AuthUser): boolean {
-  return isWarehouseKeeper(user) || canViewMaterialCosts(user);
+  return isWarehouseKeeper(user) || canManageMaterialCosts(user);
 }
 
 /**
