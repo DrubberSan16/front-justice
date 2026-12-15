@@ -457,7 +457,7 @@
               :hint="field.required ? 'Obligatorio' : ''"
               persistent-hint
               variant="outlined"
-              :readonly="Boolean(field.readonly)"
+              :readonly="Boolean(field.readonly) || (!canManageCosts && isMaterialCostKey(field.key))"
             />
           </v-col>
           <v-col v-if="isThirdPartyModule && thirdPartyLookupError" cols="12">
@@ -537,7 +537,7 @@ import { useUiStore } from "@/app/stores/ui.store";
 import { useAuthStore } from "@/app/stores/auth.store";
 import { useMenuStore } from "@/app/stores/menu.store";
 import { getPermissionsForAnyComponent } from "@/app/utils/menu-permissions";
-import { canViewMaterialCosts, isSuperAdministrator } from "@/app/utils/role-access";
+import { canManageMaterialCosts, canViewMaterialCosts, isSuperAdministrator } from "@/app/utils/role-access";
 import { isMaterialCostKey } from "@/app/utils/material-cost-visibility";
 import { formatNumberForDisplay } from "@/app/utils/number-format";
 import { formatDateTime } from "@/app/utils/date-time";
@@ -575,6 +575,7 @@ const canCreate = computed(() => moduleConfig.value?.allowCreate !== false && me
 const canEdit = computed(() => moduleConfig.value?.allowEdit !== false && menuPermissions.value.isEdited);
 const canDelete = computed(() => moduleConfig.value?.allowDelete !== false && menuPermissions.value.permitDeleted);
 const canPurgeModule = computed(() => Boolean(moduleConfig.value) && isSuperAdministrator(auth.user));
+const canManageCosts = computed(() => canManageMaterialCosts(auth.user));
 const canViewCosts = computed(() => canViewMaterialCosts(auth.user));
 const isStockBodegaModule = computed(() => moduleConfig.value?.key === "stock-bodega");
 const isWarehouseModule = computed(() => moduleConfig.value?.key === "bodegas");
@@ -1653,7 +1654,7 @@ function sanitizePayload() {
 
   for (const field of cfg.fields) {
     if (field.sendInPayload === false) continue;
-    if (!canViewCosts.value && isMaterialCostKey(field.key)) continue;
+    if (!canManageCosts.value && isMaterialCostKey(field.key)) continue;
     let val = form[field.key];
     if (field.type === "number") {
       val = val === "" || val === null || val === undefined ? "0" : String(val);
@@ -1694,7 +1695,7 @@ function validateForm() {
 
   for (const field of cfg.fields) {
     if (field.sendInPayload === false) continue;
-    if (!canViewCosts.value && isMaterialCostKey(field.key)) continue;
+    if (!canManageCosts.value && isMaterialCostKey(field.key)) continue;
     if (!field.required) continue;
     const val = form[field.key];
     if (field.type === "boolean") continue;

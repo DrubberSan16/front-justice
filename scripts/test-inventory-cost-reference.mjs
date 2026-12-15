@@ -12,6 +12,18 @@ const { outputFiles } = await build({ stdin: { contents: 'export * from "@/app/c
 const filename = path.join(root, 'scripts/cost-fixture.cjs');
 const module = new Module(filename); module.filename = filename; module.paths = Module._nodeModulePaths(root); module._compile(outputFiles[0].text, filename);
 const { useInventoryCostReference, useIncomePriceReference, stripMaterialCosts, isIncomePriceReferenceRequest, isWarehouseKeeper, canSetIncomeUnitCost, canRegisterMaterialIssue, getMaintenanceModule } = module.exports;
+const { canViewMaterialCosts, canManageMaterialCosts, canManageFifoCosting, canAccessReporting } = module.exports;
+const viewer = { id: '9156f7a1-9d06-4275-98f5-3a6ad4f87b07', role: { nombre: 'Supervisor' } };
+assert.equal(canViewMaterialCosts(viewer), true);
+assert.equal(canViewMaterialCosts({ ...viewer, id: 'otro', nameUser: 'mauro.macias' }), false);
+assert.equal(canViewMaterialCosts(null), false);
+for (const permission of [canManageMaterialCosts, canManageFifoCosting, canSetIncomeUnitCost, canAccessReporting]) {
+  assert.equal(permission(viewer), false);
+  for (const nombre of ['Administrador', 'Super Administrador', 'Gerente General']) {
+    assert.equal(permission({ role: { nombre } }), true);
+    assert.equal(canViewMaterialCosts({ role: { nombre } }), true);
+  }
+}
 const product = ref('A'); const warehouse = ref('CPT'); const enabled = ref(true); const pending = [];
 const state = useInventoryCostReference({ productId: () => product.value, warehouseId: () => warehouse.value, enabled: () => enabled.value },
   (productId, warehouseId) => new Promise((resolve, reject) => pending.push({ productId, warehouseId, resolve, reject })));

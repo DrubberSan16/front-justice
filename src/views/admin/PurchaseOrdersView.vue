@@ -345,7 +345,7 @@ import {
   canViewAnnulledRecords,
 } from "@/app/utils/role-access";
 import { isAnnulledStateValue } from "@/app/utils/annulled-records";
-import { canViewMaterialCosts } from "@/app/utils/role-access";
+import { canManageMaterialCosts, canViewMaterialCosts } from "@/app/utils/role-access";
 import MassPurgeButton from "@/components/common/MassPurgeButton.vue";
 import { transferStateLabel } from "@/app/utils/warehouse-reception";
 import {
@@ -404,8 +404,8 @@ const perms = computed(() =>
 );
 const canRead = computed(() => perms.value.isReaded);
 const canViewCosts = computed(() => canViewMaterialCosts(auth.user));
-const canCreate = computed(() => perms.value.isCreated && canViewCosts.value);
-const canEdit = computed(() => perms.value.isEdited && canViewCosts.value);
+const canCreate = computed(() => perms.value.isCreated && canManageMaterialCosts(auth.user));
+const canEdit = computed(() => perms.value.isEdited && canManageMaterialCosts(auth.user));
 const canAnnulDocuments = computed(() => canManageAdministrativeOperations(auth.user));
 const canDownloadPdf = computed(() =>
   canViewCosts.value && hasReportAccess(auth.user?.effectiveReportes ?? auth.user?.reportes, "inventario"),
