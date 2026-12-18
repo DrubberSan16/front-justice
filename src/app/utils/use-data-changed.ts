@@ -1,5 +1,5 @@
 import { onBeforeUnmount, onMounted } from "vue";
-import { io, type Socket } from "socket.io-client";
+import { liveChannel } from "@/app/utils/live-channel";
 import { env } from "@/app/config/env";
 import { useAuthStore } from "@/app/stores/auth.store";
 
@@ -24,7 +24,7 @@ export function useDataChanged(
   options: { debounceMs?: number } = {},
 ) {
   const debounceMs = options.debounceMs ?? 1200;
-  let socket: Socket | null = null;
+  let live: ReturnType<typeof liveChannel> | undefined;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let pendientes = new Set<string>();
 
@@ -50,27 +50,20 @@ export function useDataChanged(
   onMounted(() => {
     const auth = useAuthStore();
     if (!auth.accessToken) return;
-    socket = io(`${resolveOrigin()}/notifications`, {
-      path: "/kpi_notification/socket.io",
-      transports: ["websocket", "polling"],
-      withCredentials: true,
-      auth: { token: auth.accessToken },
-    });
+    live = liveChannel(`${resolveOrigin()}/notifications`, "kpi_notification", () => programarRecarga());
+    const { socket } = live;
     socket.on("data:changed", (payload: { recurso?: string }) => {
       const recurso = String(payload?.recurso ?? "");
       if (!recursos.length || recursos.includes(recurso)) {
         programarRecarga(recurso || "*");
       }
     });
-    // Las señales emitidas mientras el socket estaba caído no se repiten.
-    socket.io.on("reconnect", () => programarRecarga());
   });
 
   onBeforeUnmount(() => {
     if (timer) clearTimeout(timer);
     timer = null;
     pendientes.clear();
-    socket?.disconnect();
-    socket = null;
+    live?.close();
   });
 }

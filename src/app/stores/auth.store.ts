@@ -10,7 +10,7 @@ type AuthState = {
   bootstrapped: boolean;
 };
 
-const LS_KEY = "kpi_auth_v1";
+export const LS_KEY = "kpi_auth_v1";
 
 export const useAuthStore = defineStore("auth", {
   state: (): AuthState => ({
@@ -87,11 +87,18 @@ export const useAuthStore = defineStore("auth", {
       );
     },
 
-    logout() {
+    logout(persist = true) {
+      const ended = this.accessToken;
       this.accessToken = null;
       this.tokenType = null;
       this.expiresAt = null;
       this.user = null;
+      if (!persist) return;
+      // Una respuesta tardía de la sesión anterior no puede borrar el nuevo ingreso.
+      try {
+        const current = JSON.parse(localStorage.getItem(LS_KEY) || "null");
+        if (current?.accessToken && current.accessToken !== ended) return;
+      } catch { /* sesión local ilegible */ }
       localStorage.removeItem(LS_KEY);
     },
   },

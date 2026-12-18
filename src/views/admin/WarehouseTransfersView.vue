@@ -1233,7 +1233,9 @@
             density="comfortable"
             class="mt-3"
           >
-            La guia fue enviada a autorizar. Espera a que el SRI confirme la autorizacion; el sistema actualizara esta vista automaticamente.
+            {{ generatedGuide?.estado_emision === "SIN_RESPUESTA"
+              ? "El SRI no respondió. Se consultará la clave sin duplicar el envío."
+              : "Autorización pendiente. Puedes consultar el estado de la clave sin reenviar la guía." }}
           </v-alert>
           <v-alert
             v-if="isCurrentGuideZeroStatus"
@@ -1331,10 +1333,10 @@
           color="success"
           variant="tonal"
           :disabled="!canAuthorizeCurrentGuide"
-          :loading="guideAuthorizing || isCurrentGuideAuthorizationPending"
+          :loading="guideAuthorizing"
           @click="authorizeGuide"
         >
-          Autorizar en SRI
+          {{ isCurrentGuideAuthorizationPending ? "Consultar por clave" : "Autorizar en SRI" }}
         </v-btn>
       </v-card-actions>
     </v-card>
@@ -1469,7 +1471,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useDisplay } from "vuetify";
-import { io, type Socket } from "socket.io-client";
+import { liveChannel } from "@/app/utils/live-channel";
 import { env } from "@/app/config/env";
 import { api } from "@/app/http/api";
 import { useAuthStore } from "@/app/stores/auth.store";
@@ -1960,7 +1962,7 @@ const generatedGuide = ref<GuideResponse | null>(null);
 const guidePreviewUrl = ref("");
 const guideAuthorizationPendingIds = ref<Set<string>>(new Set());
 const sriConfigMeta = reactive<SriConfigMeta>({});
-let guideStatusSocket: Socket | null = null;
+let guideStatusSocket: ReturnType<typeof liveChannel> | null = null;
 
 const form = reactive({
   orden_compra_id: "",
@@ -2054,6 +2056,7 @@ const guideStatusVariant = computed(() => {
   const status = sri || emission;
   if (status === "AUTORIZADO" || emission === "AUTORIZADA") return "success";
   if (status === "RECIBIDA" || emission === "RECIBIDA") return "info";
+  if (status === "SIN_RESPUESTA" || emission === "SIN_RESPUESTA") return "warning";
   if (status === "DEVUELTA" || emission === "DEVUELTA") return "warning";
   if (
     status === "NO AUTORIZADO" ||
@@ -2259,7 +2262,7 @@ const canAuthorizeCurrentGuide = computed(() => {
     guideSaving.value ||
     guidePreviewLoading.value ||
     isGuideZeroStatusSummary(generatedGuide.value) ||
-    isGuideAuthorizationPendingSummary(generatedGuide.value)
+    guideAuthorizing.value
   ) {
     return false;
   }
@@ -2281,6 +2284,7 @@ const isCurrentGuideZeroStatus = computed(() =>
 );
 
 const canGenerateOrRegenerateCurrentGuide = computed(() => {
+  if (isCurrentGuideAuthorizationPending.value) return false;
   if (isSuperAdministrator(auth.user)) return true;
   const currentGuide =
     generatedGuide.value ||
@@ -2341,6 +2345,7 @@ function getGuideUiFeedbackVariant(guide?: GuideResponse | null) {
   const status = sri || emission;
   if (status === "AUTORIZADO" || emission === "AUTORIZADA") return "success";
   if (status === "RECIBIDA" || emission === "RECIBIDA") return "info";
+  if (status === "SIN_RESPUESTA" || emission === "SIN_RESPUESTA") return "warning";
   if (status === "DEVUELTA" || emission === "DEVUELTA") return "warning";
   if (
     status === "NO AUTORIZADO" ||
@@ -2436,6 +2441,7 @@ function isGuidePendingSriSummary(
     .trim()
     .toUpperCase();
   return (
+    emission === "SIN_RESPUESTA" || sri === "SIN_RESPUESTA" ||
     emission === "RECIBIDA" ||
     sri === "RECIBIDA" ||
     emission === "PENDIENTE" ||
@@ -3711,20 +3717,25 @@ function isAnnulledTransfer(item: TransferRow) {
 function connectGuideStatusSocket() {
   if (guideStatusSocket || !canRead.value) return;
   const origin = resolveGuideSocketOrigin();
-  guideStatusSocket = io(`${origin}/guide-status`, {
-    path: "/kpi_inventory/socket.io",
-    transports: ["websocket", "polling"],
-    withCredentials: true,
-    auth: { token: auth.accessToken },
+  guideStatusSocket = liveChannel(`${origin}/guide-status`, "kpi_inventory", async () => {
+    await loadTransfers();
+    const transferId = selectedTransfer.value?.id;
+    if (guideDialog.value && transferId && generatedGuide.value?.id) {
+      const { data } = await api.get(`/kpi_inventory/guias-remision-sri/transfer/${transferId}`);
+      const guide = data?.data ?? data;
+      if (guide?.id && transferId === selectedTransfer.value?.id && guideDialog.value) {
+        await handleGuideStatusSocketUpdate({ guide, transferId, source: "consult" });
+      }
+    }
   });
-  guideStatusSocket.on("guide-status:update", (payload) => {
+  guideStatusSocket.socket.on("guide-status:update", (payload) => {
     void handleGuideStatusSocketUpdate(payload as any);
   });
 }
 
 function disconnectGuideStatusSocket() {
   if (!guideStatusSocket) return;
-  guideStatusSocket.disconnect();
+  guideStatusSocket.close();
   guideStatusSocket = null;
 }
 
@@ -4272,6 +4283,7 @@ async function generateGuide() {
 }
 
 async function authorizeGuide() {
+  if (guideAuthorizing.value) return;
   if (!generatedGuide.value?.id) {
     ui.error("Primero debes generar la guía antes de autorizarla.");
     return;
@@ -4283,16 +4295,17 @@ async function authorizeGuide() {
     return;
   }
   const guideId = generatedGuide.value.id;
+  const consultOnly = isCurrentGuideAuthorizationPending.value;
   setGuideAuthorizationPending(guideId, true);
   ui.open(
-    "La guia fue enviada a autorizar. Espera a que el SRI confirme la autorizacion.",
+    consultOnly ? "Consultando el estado de la clave…" : "Solicitando autorización al SRI…",
     "info",
     7000,
   );
   guideAuthorizing.value = true;
   try {
     const response = await api.post(
-      `/kpi_inventory/guias-remision-sri/${guideId}/autorizar`,
+      `/kpi_inventory/guias-remision-sri/${guideId}/${consultOnly ? "consultar-autorizacion" : "autorizar"}`,
       {
         updated_by: getUserName(),
       },
@@ -4315,7 +4328,7 @@ async function authorizeGuide() {
         error?.message ||
         "No se pudo autorizar la guía en el SRI.",
     );
-    setGuideAuthorizationPending(guideId, false);
+    setGuideAuthorizationPending(guideId, consultOnly || !error?.response || error.response.status >= 500);
   } finally {
     guideAuthorizing.value = false;
   }

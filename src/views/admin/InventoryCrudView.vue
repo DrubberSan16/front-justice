@@ -397,6 +397,13 @@
       <v-card-title class="text-subtitle-1 font-weight-bold">{{ editingId ? 'Editar' : 'Crear' }} {{ moduleConfig?.title }}</v-card-title>
       <v-divider />
       <v-card-text class="pt-4 section-surface">
+        <v-alert v-if="isProductModule && productConflict" class="mb-4" type="warning" variant="tonal" role="alert">
+          <strong>{{ productConflict.codigo }}</strong> · {{ productConflict.message }}
+          El formulario conserva tus datos.
+          <v-btn v-if="productConflict.retired" variant="outlined" size="small" class="ma-2" @click="copyReviewRequest">
+            Copiar solicitud de revisión
+          </v-btn>
+        </v-alert>
         <v-row dense>
           <v-col v-for="field in visibleFormFields" :key="field.key" cols="12" md="6">
             <v-autocomplete
@@ -1721,7 +1728,23 @@ function validateForm() {
   return true;
 }
 
+const productConflict = ref<{ message: string; retired: boolean; codigo: string } | null>(null);
+async function copyReviewRequest() {
+  const conflict = productConflict.value;
+  if (!conflict?.retired) return;
+  try {
+    await navigator.clipboard.writeText(
+      'Solicito revisar el producto retirado ' + conflict.codigo +
+      ' antes de reutilizar su código. Verificar stock, Kardex y FIFO y evaluar la reactivación del registro original.',
+    );
+    ui.success("Solicitud copiada para enviar a Sistemas.");
+  } catch {
+    ui.error("Copia el código de la alerta para solicitar la revisión a Sistemas.");
+  }
+}
+
 function openCreate() {
+  productConflict.value = null;
   editingId.value = null;
   resetForm();
   void ensureFormRelationsLoaded();
@@ -1729,6 +1752,7 @@ function openCreate() {
 }
 
 async function openEdit(item: any) {
+  productConflict.value = null;
   editingId.value = item.id;
   resetForm();
   try {
@@ -1926,6 +1950,8 @@ async function exportMaterialHistory(table: MaterialHistoryTable, format: Materi
 }
 
 async function save() {
+  if (saving.value) return;
+  productConflict.value = null;
   if (!moduleConfig.value) return;
   if (!canRead.value) return;
   if (!validateForm()) return;
@@ -1952,7 +1978,12 @@ async function save() {
     dialog.value = false;
     await fetchRecords();
   } catch (e: any) {
-    ui.error(e?.response?.data?.message || "No se pudo guardar el registro.");
+    const reason = e?.response?.data;
+    if (isProductModule.value && e?.response?.status === 409 &&
+        ["PRODUCT_RETIRED", "PRODUCT_CODE_CONFLICT"].includes(reason?.code)) {
+      productConflict.value = { message: reason.message, codigo: reason.codigo, retired: reason.code === "PRODUCT_RETIRED" };
+    }
+    ui.error(reason?.message || "No se pudo guardar el registro.");
   } finally {
     saving.value = false;
   }

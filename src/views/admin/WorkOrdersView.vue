@@ -2340,6 +2340,7 @@ import {
 import { useDisplay } from "vuetify";
 import { useRouter } from "vue-router";
 import { api } from "@/app/http/api";
+import { confirmOrReadIssue, issueErrorMessage, uncertainWrite } from "@/app/utils/issue-confirmation";
 import { useUiStore } from "@/app/stores/ui.store";
 import { useAuthStore } from "@/app/stores/auth.store";
 import { useMenuStore } from "@/app/stores/menu.store";
@@ -6333,6 +6334,7 @@ function applySavedWorkOrderState(savedHeader: any) {
 }
 
 function resolveWorkOrderSaveErrorMessage(error: any) {
+  if (uncertainWrite(error)) return "Se interrumpió la conexión. Conservamos el borrador. Verifica el estado antes de volver a guardar.";
   const status = Number(error?.response?.status || 0);
   const rawMessage = String(error?.response?.data?.message || error?.message || "").trim();
 
@@ -6889,9 +6891,7 @@ async function printWorkOrderIssueDocuments(item: any) {
   exportState[key] = true;
   try {
     await ensureCatalogsLoaded();
-    const { data } = await api.post(
-      `/kpi_maintenance/work-orders/${workOrderId}/issue-documents/confirm`,
-    );
+    const { data } = await confirmOrReadIssue(api, workOrderId);
     const documents = asArray(data) as MaterialIssueDocumentLike[];
     if (!documents.length) {
       // Tambien cae aqui la OT anulada: al anularla sus egresos dejan de estar
@@ -6901,8 +6901,15 @@ async function printWorkOrderIssueDocuments(item: any) {
     }
     await fetchWorkOrders();
     if (String(editingId.value) === workOrderId) {
-      await loadDetailData();
-      headerForm.status_workflow = currentWorkOrderRecord.value?.status_workflow || "IN_PROGRESS";
+      // Actualizar solo el estado persistido. Recargar el detalle descartaría
+      // las tareas, los adjuntos y los consumos que todavía se están editando.
+      const { data: header } = await api.get(`/kpi_maintenance/work-orders/${workOrderId}`);
+      if (String(editingId.value) === workOrderId) {
+        const changed = hasWorkOrderHeaderChanges();
+        currentWorkOrderRecord.value = unwrapData(header);
+        headerForm.status_workflow = currentWorkOrderRecord.value.status_workflow;
+        if (!changed) syncPersistedWorkOrderHeaderSnapshot();
+      }
     }
     const refreshed = records.value.find((row: any) => String(row.id) === workOrderId) || item;
     const workOrder = buildIssueDocumentsWorkOrderContext(refreshed);
@@ -6924,11 +6931,7 @@ async function printWorkOrderIssueDocuments(item: any) {
         ),
     });
   } catch (e: any) {
-    ui.error(
-      e?.response?.data?.message ||
-        e?.message ||
-        "No se pudo generar el egreso de bodega.",
-    );
+    ui.error(issueErrorMessage(e));
   } finally {
     exportState[key] = false;
   }
@@ -7672,6 +7675,43 @@ async function confirmCloseShortfallReason() {
   tab.value = showMaterialsTab.value ? "materiales" : "consumos";
 }
 
+const pendingHeaderWrites = new Map<string, { id: string; snapshot: string }>();
+async function saveExistingHeader(id: string, payload: { valor_json: Record<string, unknown> } & object) {
+  const path = `/kpi_maintenance/work-orders/${id}`;
+  const snapshot = buildWorkOrderHeaderComparableState();
+  async function check() {
+    const { data } = await api.get(path);
+    const current = unwrapData(data);
+    if (current?.id !== id) throw new Error("No se pudo verificar el guardado de la OT.");
+    const pending = pendingHeaderWrites.get(id);
+    if (pending && parseValorJson(current.valor_json)?.header_request_id === pending.id &&
+        pending.snapshot === snapshot) return current;
+    return null;
+  }
+  if (pendingHeaderWrites.has(id)) {
+    const persisted = await check();
+    if (persisted) {
+      pendingHeaderWrites.delete(id);
+      return persisted;
+    }
+  }
+  const requestId = crypto.randomUUID();
+  try {
+    const { data } = await api.patch(path, {
+      ...payload, valor_json: { ...payload.valor_json, header_request_id: requestId },
+    });
+    pendingHeaderWrites.delete(id);
+    return unwrapData(data);
+  } catch (error) {
+    if (!uncertainWrite(error)) throw error;
+    pendingHeaderWrites.set(id, { id: requestId, snapshot });
+    const persisted = await check().catch(() => null);
+    if (!persisted) throw error;
+    pendingHeaderWrites.delete(id);
+    return persisted;
+  }
+}
+
 async function saveHeader(
   manageLoading = true,
   refreshAfterSave = true,
@@ -7787,8 +7827,7 @@ async function saveHeader(
   try {
     let savedHeader: any = null;
     if (editingId.value) {
-      const { data } = await api.patch(`/kpi_maintenance/work-orders/${editingId.value}`, updatePayload);
-      savedHeader = unwrapData(data);
+      savedHeader = await saveExistingHeader(String(editingId.value), updatePayload);
       if (showToast) {
         ui.success("Cabecera OT actualizada.");
       }
@@ -7832,7 +7871,8 @@ async function saveHeader(
     ) {
       return false;
     }
-    ui.error(e?.response?.data?.message || "No se pudo guardar la cabecera de OT.");
+    ui.error(uncertainWrite(e) ? issueErrorMessage(e) :
+      e?.response?.data?.message || e?.message || "No se pudo guardar la cabecera de OT.");
     return false;
   } finally {
     if (manageLoading) savingHeader.value = false;
