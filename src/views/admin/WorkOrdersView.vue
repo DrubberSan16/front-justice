@@ -1437,18 +1437,13 @@
                 }}
               </v-btn>
             </div>
-            <v-data-table
-              :headers="consumoHeaders"
+            <WorkOrderConsumptionsTable
               :items="consumoRows"
+              :show-costs="canViewCosts"
+              :editable="canEditExistingConsumos"
               :loading="loadingDetails"
-              loading-text="Obteniendo consumos de la orden..."
-              density="comfortable"
-              class="table-enterprise enterprise-table"
-              :items-per-page="5"
             >
-              <template #item.costo_unitario="{ item }">{{ formatDecimalValue((item.raw ?? item).costo_unitario || 0) }}</template>
-              <template #item.subtotal="{ item }">{{ formatDecimalValue((item.raw ?? item).subtotal || 0) }}</template>
-              <template #item.actions="{ item }">
+              <template #actions="{ line: item }">
                 <v-btn
                   v-if="actionsForConsumo(item).add"
                   size="small"
@@ -1473,16 +1468,13 @@
                   size="small"
                   variant="tonal"
                   prepend-icon="mdi-delete-outline"
-                  :loading="removingConsumoId === String((asAny(item)?._raw ?? asAny(item)?.raw ?? asAny(item))?.id || '')"
+                  :loading="removingConsumoId === String(consumoSource(item)?.id || '')"
                   @click="removeConsumo(consumoSource(item))"
                 >
                   Quitar
                 </v-btn>
               </template>
-              <template #no-data>
-                <div class="pa-4 text-medium-emphasis">No hay consumos disponibles para esta orden de trabajo.</div>
-              </template>
-            </v-data-table>
+            </WorkOrderConsumptionsTable>
           </v-window-item>
 
           <v-window-item value="materiales">
@@ -2266,13 +2258,7 @@
           <v-expansion-panel>
             <v-expansion-panel-title>Consumos ({{ consumoRows.length }})</v-expansion-panel-title>
             <v-expansion-panel-text>
-              <v-data-table
-                :headers="reportPreviewConsumoHeaders"
-                :items="consumoRows"
-                density="compact"
-                class="table-enterprise enterprise-table"
-                :items-per-page="10"
-              />
+              <WorkOrderConsumptionsTable :items="consumoRows" :show-costs="canViewCosts" preview />
             </v-expansion-panel-text>
           </v-expansion-panel>
 
@@ -2338,7 +2324,8 @@
 </template>
 
 <script setup lang="ts">
-import { consumptionActions, minimumConsumptionQuantity, requestedConsumptionQuantity } from "@/app/utils/work-order-consumption";
+import WorkOrderConsumptionsTable from "@/components/maintenance/WorkOrderConsumptionsTable.vue";
+import { groupWorkOrderConsumptions, consumptionActions, minimumConsumptionQuantity, requestedConsumptionQuantity } from "@/app/utils/work-order-consumption";
 import { equipmentAtWorkOrder } from "@/app/utils/equipment-display";
 import { operatorMaintenanceKindForEquipment } from "@/app/utils/operator-work-order-kind";
 import { fetchCanonicalWorkOrderReport, consolidateCanonicalWorkOrderReports } from "@/app/utils/canonical-work-order-report";
@@ -3535,27 +3522,6 @@ const attachmentHeaders = [
   { title: "Acciones", key: "actions", sortable: false },
 ];
 
-const consumoHeaders = computed(() => {
-  const base = [
-    { title: "Bodega", key: "bodega_label" },
-    { title: "Material", key: "producto_label" },
-    { title: "Reservado", key: "cantidad_reservada" },
-    { title: "Emitido", key: "cantidad_emitida" },
-    { title: "Pendiente", key: "cantidad_pendiente" },
-  ];
-  if (canViewCosts.value) {
-    base.push(
-      { title: "Costo unitario", key: "costo_unitario" } as any,
-      { title: "Subtotal", key: "subtotal" } as any,
-    );
-  }
-  base.push({ title: "Observación", key: "observacion" } as any);
-  if (canEditExistingConsumos.value) {
-    base.push({ title: "Acciones", key: "actions", sortable: false } as any);
-  }
-  return base;
-});
-
 const issueHeaders = computed(() => {
   const base = [
     { title: "Salida", key: "entrega_code" },
@@ -3726,20 +3692,6 @@ const reportPreviewAttachmentHeaders = [
   { title: "Nombre", key: "nombre" },
   { title: "Visualizacion", key: "visualizacion" },
 ];
-const reportPreviewConsumoHeaders = computed(() => {
-  const base = [
-    { title: "Bodega", key: "bodega_label" },
-    { title: "Material", key: "producto_label" },
-    { title: "Reservado", key: "cantidad_reservada" },
-    { title: "Emitido", key: "cantidad_emitida" },
-    { title: "Pendiente", key: "cantidad_pendiente" },
-  ];
-  if (canViewCosts.value) {
-    base.push({ title: "Costo", key: "costo_unitario" } as any);
-    base.push({ title: "Subtotal", key: "subtotal" } as any);
-  }
-  return base;
-});
 const reportPreviewIssueHeaders = computed(() => {
   const base = [
     { title: "Salida", key: "entrega_code" },
@@ -4765,7 +4717,7 @@ async function refreshScrapProducts() {
   await loadScrapProducts({ reset: true });
 }
 
-const consumoRows = computed(() => localConsumos.value.map((item: any) => ({
+const consumoLines = computed(() => localConsumos.value.map((item: any) => ({
   ...item,
   producto_label: resolveProductLabel(
     item?.producto_id,
@@ -4786,9 +4738,11 @@ const consumoRows = computed(() => localConsumos.value.map((item: any) => ({
   observacion: item?.observacion || "-",
 })));
 
+const consumoRows = computed(() => groupWorkOrderConsumptions(consumoLines.value));
+
 const materialReservationRows = computed(() => {
   const grouped = new Map<string, any>();
-  for (const row of consumoRows.value) {
+  for (const row of consumoLines.value) {
     const productoId = String(row?.producto_id || "").trim();
     const bodegaId = String(row?.bodega_id || "").trim();
     if (!productoId || !bodegaId) continue;

@@ -257,7 +257,7 @@ export function buildMaterialSummary(
     const key = String(item?.producto_id || label);
     const current = rows.get(key) ?? emptyRow(label);
     current.requested += toNumber(
-      item?.cantidad_solicitada ?? item?.cantidad_reservada ?? item?.cantidad,
+      item?.cantidad ?? item?.cantidad_solicitada ?? item?.cantidad_reservada,
     );
     classify(current, item);
     rows.set(key, current);
