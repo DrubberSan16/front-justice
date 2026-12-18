@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc -b && vite build",
+    "test:ux05": "node scripts/test-ux05.mjs",
     "test:reports": "node scripts/test-work-order-report-labels.mjs",
     "test:oil-reports": "node scripts/test-oil-consumption-report.mjs",
     "test:material-costs": "node scripts/test-inventory-cost-reference.mjs",

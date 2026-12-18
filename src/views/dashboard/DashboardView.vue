@@ -747,6 +747,7 @@ import { useRouter } from "vue-router";
 import EnterprisePageMotion from "@/components/ui/EnterprisePageMotion.vue";
 import { useRevealMotion } from "@/app/motion";
 import { api } from "@/app/http/api";
+import { useBranchScopeStore } from "@/app/stores/branch-scope.store";
 import { useAuthStore } from "@/app/stores/auth.store";
 import { useMenuStore } from "@/app/stores/menu.store";
 import { useUiStore } from "@/app/stores/ui.store";
@@ -2098,31 +2099,69 @@ const lastUpdatedLabel = computed(() => {
   return formatDateTime(lastUpdatedAt.value, "Sin datos");
 });
 
+const generationScope = useBranchScopeStore();
+let channel: BroadcastChannel | undefined;
+let lastGenerationSync = 0;
+let disposed = false;
+
+function pollKey() {
+  return [auth.userId, auth.expiresAt, generationScope.effectiveSelectedSucursalId].join(":");
+}
+function canPoll() {
+  return !disposed && canAccessDashboardReports.value && !!auth.accessToken &&
+    (auth.expiresAt ?? 0) > Date.now() && !document.hidden && !loading.value;
+}
+function applyGeneration(rows: any[]) {
+  lastGenerationSync = Date.now();
+  generationUnits.value = rows;
+  const updates = new Map(rows.map(row => [String(row.id), row]));
+  equipos.value = equipos.value.map(row => updates.get(String(row.id)) ?? row);
+}
 async function refreshGenerationUnits() {
-  if (!canAccessDashboardReports.value || document.hidden || loading.value || refreshingEquipment) return;
+  if (!canPoll() || refreshingEquipment || Date.now() - lastGenerationSync < 12000) return;
+  const key = pollKey();
+  const token = auth.accessToken;
   refreshingEquipment = true;
-  try {
+  const refresh = async () => {
+    if (!canPoll() || key !== pollKey() || token !== auth.accessToken) return;
     const rows = await listAll("/kpi_maintenance/equipos", { grupo: "GENERACION" });
-    generationUnits.value = rows;
-    const updates = new Map(rows.map(row => [String(row.id), row]));
-    equipos.value = equipos.value.map(row => updates.get(String(row.id)) ?? row);
+    if (!canPoll() || key !== pollKey() || token !== auth.accessToken) return;
+    applyGeneration(rows);
+    channel?.postMessage({ key, rows });
+  };
+  try {
+    if (channel && navigator.locks) {
+      await navigator.locks.request("generation:" + key, { ifAvailable: true }, async lock => {
+        if (lock) await refresh();
+      });
+    } else await refresh();
   } catch {
-    // Preserve the last snapshot and retry on the next refresh.
+    // Conservar la última lectura ante un corte transitorio.
   } finally {
     refreshingEquipment = false;
   }
 }
-
+function stopPolling() {
+  if (equipmentRefreshTimer) clearInterval(equipmentRefreshTimer);
+  equipmentRefreshTimer = null;
+  channel?.close();
+  channel = undefined;
+  document.removeEventListener("visibilitychange", refreshGenerationUnits);
+}
+watch(() => auth.accessToken, token => { if (!token) stopPolling(); }, { flush: "sync" });
 onMounted(() => {
-  loadDashboard();
+  if (!auth.accessToken) return;
+  void loadDashboard();
+  if (typeof BroadcastChannel !== "undefined") {
+    channel = new BroadcastChannel("kpi-generation");
+    channel.onmessage = ({ data }) => {
+      if (canPoll() && data?.key === pollKey() && Array.isArray(data.rows)) applyGeneration(data.rows);
+    };
+  }
   equipmentRefreshTimer = setInterval(refreshGenerationUnits, 15000);
   document.addEventListener("visibilitychange", refreshGenerationUnits);
 });
-
-onBeforeUnmount(() => {
-  if (equipmentRefreshTimer) clearInterval(equipmentRefreshTimer);
-  document.removeEventListener("visibilitychange", refreshGenerationUnits);
-});
+onBeforeUnmount(() => { disposed = true; stopPolling(); });
 
 watch([selectedYear, selectedMonth], () => {
   loadDashboard();

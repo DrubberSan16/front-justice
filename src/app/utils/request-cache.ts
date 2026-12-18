@@ -73,7 +73,7 @@ export async function cachedGet<T = any>(
   const request = api
     .get<T>(url, config)
     .then((response) => {
-      if (ttlMs > 0) {
+      if (ttlMs > 0 && inflightRequests.get(cacheKey) === request) {
         responseCache.set(cacheKey, {
           expiresAt: Date.now() + ttlMs,
           response,
@@ -95,6 +95,7 @@ export async function cachedGet<T = any>(
 export function invalidateRequestCache(matchers?: RequestCacheMatcher | RequestCacheMatcher[]) {
   if (!matchers) {
     responseCache.clear();
+    inflightRequests.clear();
     return;
   }
 

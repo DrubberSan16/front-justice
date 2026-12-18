@@ -155,6 +155,10 @@ api.interceptors.request.use((config) => {
   const ui = useUiStore();
   const trackedConfig = config as typeof config & TrackedRequestConfig;
 
+  if (auth.accessToken && (!auth.expiresAt || Date.now() >= auth.expiresAt)) {
+    auth.logout();
+    throw new axios.CanceledError("Sesión vencida");
+  }
   if (auth.accessToken) {
     config.headers = config.headers ?? {};
     config.headers.Authorization = `Bearer ${auth.accessToken}`;
@@ -216,7 +220,9 @@ api.interceptors.response.use(
     finalizeTrackedRequest(err?.config as TrackedRequestConfig | undefined);
     if (err?.response?.status === 401) {
       const auth = useAuthStore();
-      auth.logout();
+      if (auth.accessToken && err?.config?.headers?.Authorization === "Bearer " + auth.accessToken) {
+        auth.logout();
+      }
     }
 
     const statusCode = Number(err?.response?.status || 0);

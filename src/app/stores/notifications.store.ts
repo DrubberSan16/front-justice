@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
-import { io, type Socket } from "socket.io-client";
+import { liveChannel } from "@/app/utils/live-channel";
 import { api } from "@/app/http/api";
 import { env } from "@/app/config/env";
 import { useAuthStore } from "@/app/stores/auth.store";
@@ -45,7 +45,9 @@ export const useNotificationsStore = defineStore("notifications", () => {
   const loading = ref(false);
   const connected = ref(false);
   const startedForRecipient = ref<string | null>(null);
-  let socket: Socket | null = null;
+  let live: ReturnType<typeof liveChannel> | null = null;
+  let revision = 0;
+  let inFlight: Promise<void> | null = null;
 
   const unreadCount = computed(
     () => items.value.filter((item) => String(item.status || "").toUpperCase() !== "READ").length,
@@ -74,23 +76,34 @@ export const useNotificationsStore = defineStore("notifications", () => {
     sortItems();
   }
 
-  async function load(recipient?: string | string[] | null) {
+  function load(recipient?: string | string[] | null): Promise<void> {
+    if (inFlight) return inFlight;
+    const request = fetchItems(recipient).finally(() => {
+      if (inFlight === request) inFlight = null;
+    });
+    inFlight = request;
+    return request;
+  }
+
+  async function fetchItems(recipient?: string | string[] | null) {
     const recipientFilter = normalizeRecipientFilter(recipient);
+    const request = ++revision;
     loading.value = true;
     try {
       const { data } = await api.get("/kpi_notification/notifications/in-app", {
         meta: { skipGlobalLoading: true },
         params: {
-          limit: 20,
+          limit: 40,
           recipient: recipientFilter || undefined,
           status: "NEW",
         },
       } as any);
+      if (request !== revision) return;
       const rows = Array.isArray(data) ? data : Array.isArray(data?.data) ? data.data : [];
       items.value = rows.filter((item: NotificationItem) => String(item?.status || "").toUpperCase() !== "READ");
       sortItems();
     } finally {
-      loading.value = false;
+      if (request === revision) loading.value = false;
     }
   }
 
@@ -100,13 +113,11 @@ export const useNotificationsStore = defineStore("notifications", () => {
     const auth = useAuthStore();
     if (!auth.accessToken) return;
     const origin = resolveSocketOrigin();
-    socket = io(`${origin}/notifications`, {
-      path: "/kpi_notification/socket.io",
-      transports: ["websocket", "polling"],
-      withCredentials: true,
-      auth: { token: auth.accessToken },
-      query: recipientFilter ? { recipient: recipientFilter } : {},
+    live = liveChannel(`${origin}/notifications`, "kpi_notification", () => {
+      inFlight = null;
+      return load(recipientFilter);
     });
+    const { socket } = live;
     socket.on("connect", () => {
       connected.value = true;
     });
@@ -114,26 +125,36 @@ export const useNotificationsStore = defineStore("notifications", () => {
       connected.value = false;
     });
     socket.on("notification:new", (payload: NotificationItem) => {
+      if (loading.value) {
+        // Una lectura anterior al evento no debe borrar el aviso recién recibido.
+        ++revision;
+        loading.value = false;
+        const pending = inFlight;
+        void pending?.catch(() => undefined).then(() => {
+          if (live?.socket === socket) return load(recipientFilter).catch(() => undefined);
+        });
+      }
       upsert(payload);
     });
   }
 
   function disconnect() {
-    if (socket) {
-      socket.disconnect();
-      socket = null;
-    }
+    ++revision;
+    inFlight = null;
+    loading.value = false;
+    live?.close();
+    live = null;
     connected.value = false;
   }
 
   async function start(recipient?: string | string[] | null) {
     const normalized = normalizeRecipientFilter(recipient) || null;
-    if (startedForRecipient.value === normalized && (socket || items.value.length)) {
+    if (startedForRecipient.value === normalized && (live || items.value.length)) {
       return;
     }
     startedForRecipient.value = normalized;
-    await load(normalized);
     connect(normalized);
+    await load(normalized).catch(() => undefined);
   }
 
   function stop() {
