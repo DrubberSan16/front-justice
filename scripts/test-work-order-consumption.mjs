@@ -33,3 +33,45 @@ for (const invalid of ["", "0", "-1", "0.0000001", "Infinity", "x"]) {
   assert.equal(requestedConsumptionQuantity(invalid, 300, true), null);
 }
 console.log("Acciones y cantidades de consumos verificadas.");
+
+const { groupWorkOrderConsumptions } = fixture.exports;
+const request = (producto_id, cantidad, costo_unitario, reserved, emitted, extra = {}) => ({
+  id: producto_id + "-" + cantidad, producto_id, bodega_id: "Coca",
+  cantidad: String(cantidad), costo_unitario, cantidad_reservada: reserved,
+  cantidad_emitida: emitted, cantidad_pendiente: reserved - emitted, ...extra,
+});
+const lines = [
+  request("5240382550", 12, 58.60, 21, 21),
+  request("5240530830", 48, 115.37, 92, 92, { observacion: "Inicial" }),
+  request("5240382550", 7, 58.60, 21, 21),
+  request("5240382550", 2, 58.60, 21, 21),
+  request("5240530830", 44, 111.83, 92, 92, { observacion: "Adicional" }),
+  request("X00008372", 1, 1053.09, 25, 13),
+  request("X00008372", 12, 1053.09, 25, 13),
+  request("X00008372", 12, 1347.96, 25, 13, { id: "extra" }),
+  request("LOCT-515.", 1, 25.32, 2, 2),
+  request("LOCT-515.", 1, 25.32, 2, 2, { id: "second" }),
+  request("LOCT-515.", 1, 25.32, 1, 0, { bodega_id: "Tiputini" }),
+];
+const groups = groupWorkOrderConsumptions(lines);
+assert.deepEqual(groups.map(g => [g.solicitudes.length, g.cantidad_reservada, g.cantidad_emitida, g.cantidad_pendiente, g.subtotal]), [
+  [3, 21, 21, 0, 1230.60],
+  [2, 92, 92, 0, 10458.28],
+  [3, 25, 13, 12, 29865.69],
+  [2, 2, 2, 0, 50.64],
+  [1, 1, 0, 1, 25.32],
+]);
+assert.equal(groups[1].observacion, "Inicial | Adicional");
+assert.equal(groups[1].costo_unitario, 10458.28 / 92);
+assert.equal(groups[1].costos_distintos, true);
+assert.equal(groups[2].solicitudes[2], lines[7]);
+assert.equal(groups[2].solicitudes[2].cantidad, "12");
+assert.equal(groups[2].solicitudes[2].id, "extra");
+assert.equal(groupWorkOrderConsumptions([{}, {}]).length, 2);
+const [fraction] = groupWorkOrderConsumptions([
+  request("oil", 0.1, 10, 0.3, 0.1, { subtotal: "0" }),
+  request("oil", 0.2, 12, 0.3, 0.1, { subtotal: "2.4000" }),
+]);
+assert.equal(fraction.cantidad_pendiente, 0.2);
+assert.equal(fraction.subtotal, 2.4);
+console.log("Consumos consolidados por material y bodega con detalle individual verificados.");

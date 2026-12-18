@@ -455,6 +455,20 @@ assert.equal(projectCanonical.sheets.find(sheet => sheet.name === "Personal cont
 assert.equal(projectCanonical.sheets.find(sheet => sheet.name === "Consumos").rows[0].subtotal, 12);
 assert.equal(projectCanonical.sheets.find(sheet => sheet.name === "Salidas de material").rows[0].cantidad, 2, "Conserva los ítems realmente entregados");
 assert.equal(projectCanonical.sheets[0].rows[0].costo_total, 10, "Conserva la mano de obra por actividad");
+const multiDetail = {
+  ...projectDetail,
+  consumptions: [1, 2].map(cantidad => ({
+    ...projectDetail.consumptions[0], cantidad, cantidad_reservada: 3, cantidad_emitida: 2, cantidad_pendiente: 1,
+  })),
+};
+const consolidated = reports.buildCanonicalWorkOrderReport(multiDetail, true)
+  .sheets.find(sheet => sheet.name === "Consumos").rows;
+assert.equal(consolidated.length, 1);
+assert.deepEqual([consolidated[0].reservado, consolidated[0].emitido, consolidated[0].pendiente, consolidated[0].subtotal], [3, 2, 1, 12]);
+assert.equal(reports.buildMaterialSummary(multiDetail.issues, [], row => row.producto_label, multiDetail.consumptions)[0].requested, 3);
+const hiddenConsumption = reports.buildCanonicalWorkOrderReport(multiDetail, false)
+  .sheets.find(sheet => sheet.name === "Consumos").rows[0];
+assert.ok(!("subtotal" in hiddenConsumption || "costo_unitario" in hiddenConsumption));
 const projectPdf = await reports.buildReportPdfBlob(projectCanonical);
 const projectExcel = await reports.buildReportExcelBlob(projectCanonical);
 await assertPdf(projectPdf, ["Días de apertura", "Inicio de trabajos", "Trabajos entregados"]);

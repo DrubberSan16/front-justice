@@ -1,3 +1,4 @@
+import { groupWorkOrderConsumptions } from "@/app/utils/work-order-consumption";
 import { buildWorkOrderReport, type ReportDefinition } from "@/app/utils/maintenance-intelligence-reports";
 import { workOrderWorkedHours } from "@/app/utils/work-order-hours";
 import { workOrderOpenDays } from "@/app/utils/project-work-order-metrics";
@@ -47,11 +48,23 @@ export function buildCanonicalWorkOrderReport(detail: WorkOrderDetailPayload, sh
       plan: task.plan_label || task.plan_nombre || h.plan_nombre || "-",
     }));
   });
-  const consumos = flattenDetailLines(detail.consumptions).map(line => {
-    const delivery = issued.get(`${line.producto_id}::${line.bodega_id}`);
-    const unitCost = delivery && delivery.quantity > 0 ? delivery.amount / delivery.quantity : number(line.costo_unitario);
-    const delivered = delivery?.quantity || 0;
-    return { material: label(line), bodega: line.bodega_label || line.bodega_nombre || "-", reservado: number(line.cantidad), emitido: delivered, pendiente: Math.max(0, number(line.cantidad) - delivered), ...(showCosts ? { costo_unitario: unitCost, subtotal: number(line.cantidad) * unitCost } : {}), observacion: line.observacion || "-" };
+  const consumos = groupWorkOrderConsumptions(flattenDetailLines(detail.consumptions)).map(group => {
+    const delivery = issued.get(`${group.producto_id}::${group.bodega_id}`);
+    const delivered = delivery?.quantity ?? group.cantidad_emitida;
+    // El informe conserva el costo FIFO de las salidas, igual que buildMaterialsCost.
+    const fifo = delivery && delivery.quantity > 0 ? delivery.amount / delivery.quantity : null;
+    return {
+      material: group.producto_label,
+      bodega: group.bodega_label,
+      reservado: group.cantidad_reservada,
+      emitido: delivered,
+      pendiente: Math.max(0, Number((group.cantidad_reservada - delivered).toFixed(6))),
+      ...(showCosts ? {
+        costo_unitario: fifo ?? group.costo_unitario,
+        subtotal: fifo == null ? group.subtotal : group.cantidad_reservada * fifo,
+      } : {}),
+      observacion: group.observacion,
+    };
   });
   const report = buildWorkOrderReport({
     header: {
