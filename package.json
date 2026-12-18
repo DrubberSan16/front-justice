@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc -b && vite build",
+    "build": "vue-tsc -b && node scripts/build-front.mjs",
     "test:ux05": "node scripts/test-ux05.mjs",
     "test:reports": "node scripts/test-work-order-report-labels.mjs",
     "test:oil-reports": "node scripts/test-oil-consumption-report.mjs",
