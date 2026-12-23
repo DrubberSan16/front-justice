@@ -115,8 +115,8 @@ export const useBranchScopeStore = defineStore("branch-scope", () => {
     persist();
   }
 
-  function clear() {
-    if (userId.value) {
+  function clear(keepSelection = false) {
+    if (userId.value && !keepSelection) {
       localStorage.removeItem(storageKeyForUser(userId.value));
     }
     userId.value = null;
