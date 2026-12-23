@@ -3,15 +3,11 @@ import { api } from "@/app/http/api";
 import { useAuthStore } from "@/app/stores/auth.store";
 import { useBranchScopeStore } from "@/app/stores/branch-scope.store";
 import {
-  acknowledgeDraft, draftStoragePrefix, isDraft, localDrafts, reconcileDraft, storePending,
+  acknowledgeDraft, draftStoragePrefix, localDrafts, reconcileDraft, removeCopy, storePending,
   type DraftData, type OrderForm, type PurchaseDraft,
 } from "./purchase-order-drafts";
 
-const url = "/kpi_inventory/ordenes-compra/borradores";
-const background = {
-  timeout: 12000,
-  meta: { skipGlobalLoading: true, skipTechnicalHandling: true },
-};
+import { draftRequests, draftsUrl } from "./purchase-order-sync";
 
 export function usePurchaseOrderDrafts(form: OrderForm, allowed: (id: string | null) => boolean) {
   const auth = useAuthStore();
@@ -19,6 +15,7 @@ export function usePurchaseOrderDrafts(form: OrderForm, allowed: (id: string | n
   const userId = auth.userId;
   const branch = scope.effectiveSelectedSucursalId;
   const prefix = draftStoragePrefix(userId || "", branch);
+  const client = draftRequests(userId || "", branch);
   let disposed = false;
   let generation = 0;
   const inScope = () => !disposed && !!userId && userId === auth.userId && branch === scope.effectiveSelectedSucursalId;
@@ -32,10 +29,10 @@ export function usePurchaseOrderDrafts(form: OrderForm, allowed: (id: string | n
   const draftStatus = computed(() => {
     const row = active.value;
     if (!row) return "Los cambios se guardarán automáticamente";
+    if (row.volatile) return "No hay espacio o acceso al almacenamiento. Mantén abierta esta ventana.";
     if (row.conflict) return "La versión cambió. Tu copia está separada.";
-    if (row.volatile) return "Sin respaldo. Mantén abierta esta ventana.";
-    if (writing.value) return "Guardando borrador…";
-    if (row.pending) return "Guardado en esta pestaña · Pendiente de sincronizar";
+    if (row.pending && writing.value) return "Guardado en este dispositivo · Sincronizando…";
+    if (row.pending) return "Guardado en este dispositivo · Pendiente de sincronizar";
     return "Borrador guardado en el servidor";
   });
   const tasks = new Map<string, Promise<void>>();
@@ -43,16 +40,16 @@ export function usePurchaseOrderDrafts(form: OrderForm, allowed: (id: string | n
   let retry: ReturnType<typeof setInterval> | undefined;
   let context: Omit<DraftData, "form"> | undefined;
 
-  function put(row: PurchaseDraft) {
+  function put(row: PurchaseDraft, previous = rows.value.find(item => item.id === row.id)) {
     if (disposed) return;
-    const stored = storePending(prefix, row);
-    const next = row.pending ? { ...row, volatile: !stored } : row;
+    const next = row.pending && row !== previous ? storePending(prefix, row, previous) : row;
+    if (!row.pending && previous?.pending) removeCopy(prefix, previous);
     rows.value = [next, ...rows.value.filter((item) => item.id !== next.id)];
   }
 
   function forget(row: PurchaseDraft) {
     if (disposed) return;
-    storePending(prefix, { ...row, pending: false });
+    removeCopy(prefix, row);
     rows.value = rows.value.filter((item) => item.id !== row.id);
   }
 
@@ -85,17 +82,14 @@ export function usePurchaseOrderDrafts(form: OrderForm, allowed: (id: string | n
     const sent = rows.value.find((row) => row.id === id);
     if (!sent?.pending || sent.conflict || !inScope() || !allowed(sent.data.editingId)) return;
     try {
-      const { data } = await api.put(`${url}/${id}`, {
-        revision: sent.revision, data: sent.data,
-      }, background);
+      if (!navigator.onLine) return;
+      const data = await client.update(sent);
       const latest = rows.value.find((row) => row.id === id);
-      if (latest && isDraft(data) && data.id === id && data.revision > sent.revision) {
-        put(acknowledgeDraft(sent, latest, data));
-      }
-    } catch (e: any) {
-      if (e?.response?.status !== 409) return;
-      const latest = rows.value.find((row) => row.id === id);
-      if (latest) put({ ...latest, conflict: true });
+      if (!latest || !inScope()) return;
+      if (data) put(acknowledgeDraft(sent, latest, data));
+      else put({ ...latest, conflict: true });
+    } catch {
+      // Se reintentará con la misma revisión al recuperar la conexión.
     }
   }
 
@@ -123,14 +117,12 @@ export function usePurchaseOrderDrafts(form: OrderForm, allowed: (id: string | n
     loadingDrafts.value = true;
     const requested = generation;
     try {
-      const { data } = await api.get(url, background);
-      if (!Array.isArray(data)) throw new Error("Respuesta de borradores inválida.");
+      const remote = await client.list();
       if (!inScope() || activeId.value || requested !== generation) return;
-      const remote: PurchaseDraft[] = data.filter(isDraft);
       const locals = rows.value.filter((row) => row.pending);
       rows.value = remote;
       for (const local of locals) {
-        put(reconcileDraft(local, remote.find((row) => row.id === local.id)));
+        put(reconcileDraft(local, remote.find((row) => row.id === local.id)), local);
       }
       unavailable.value = false;
     } catch {
@@ -164,7 +156,7 @@ export function usePurchaseOrderDrafts(form: OrderForm, allowed: (id: string | n
     if (!current || !inScope() || !allowed(current.data.editingId)) return;
     // Una copia en conflicto jamás debe eliminar la versión de otra pestaña.
     if (current.revision && !current.conflict) {
-      await api.delete(`${url}/${current.id}`, { params: { revision: current.revision } });
+      await api.delete(`${draftsUrl}/${current.id}`, { params: { revision: current.revision } });
     }
     forget(current);
     await refreshDrafts();
@@ -176,7 +168,7 @@ export function usePurchaseOrderDrafts(form: OrderForm, allowed: (id: string | n
   }
 
   function warn(event: BeforeUnloadEvent) {
-    if (!rows.value.some((row) => row.pending)) return;
+    if (!rows.value.some((row) => row.volatile)) return;
     event.preventDefault();
     event.returnValue = true;
   }
@@ -195,7 +187,7 @@ export function usePurchaseOrderDrafts(form: OrderForm, allowed: (id: string | n
     window.removeEventListener("online", reconnect);
     window.removeEventListener("beforeunload", warn);
     if (active.value?.pending && inScope()) void sync(activeId.value);
-    // Un acuse tardío de esta instancia no debe quitar de la pestaña
+    // Un acuse tardío de esta instancia no debe quitar del dispositivo
     // los cambios que ya haya guardado una instancia posterior de la vista.
     disposed = true;
   });

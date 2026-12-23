@@ -48,8 +48,9 @@
           <div class="text-caption text-medium-emphasis">
             {{ draftMaterials(row) }}
             · {{ formatDateTime(row.updatedAt) }}
-            <span v-if="row.conflict" class="text-warning"> · Copia en conflicto</span>
-            <span v-else-if="row.pending" class="text-warning"> · Pendiente de sincronizar</span>
+            <span v-if="row.volatile" class="text-error"> · Sin respaldo local</span>
+            <span v-else-if="row.conflict" class="text-warning"> · Copia en conflicto</span>
+            <span v-else-if="row.pending" class="text-warning"> · En este dispositivo · Pendiente de sincronizar</span>
           </div>
         </div>
         <v-btn variant="text" color="error" size="small" :disabled="opening || writing || loadingDrafts"
@@ -1046,7 +1047,7 @@ async function saveDraft() {
     const row = await flush();
     if (!row || row.conflict) return;
     if (row.volatile) return ui.error("No se pudo guardar. Mantén abierta esta ventana y vuelve a intentarlo.");
-    if (row.pending) ui.open("Borrador guardado solo en esta pestaña. Mantenla abierta hasta que se sincronice.", "warning", 7000);
+    if (row.pending) ui.open("Borrador guardado en este dispositivo. Se sincronizará al volver a conectar con KPI desde este navegador.", "info", 7000);
     else ui.success("Borrador guardado. Puedes continuar desde Borradores.");
     finish();
     dialog.value = false;
