@@ -17,6 +17,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useTheme } from "vuetify";
 import { invalidateRequestCache } from "@/app/utils/request-cache";
+import { useBackgroundOrderDrafts } from "@/app/utils/purchase-order-sync";
 import { LS_KEY, useAuthStore } from "@/app/stores/auth.store";
 import { useBranchScopeStore } from "@/app/stores/branch-scope.store";
 import { useMenuStore } from "@/app/stores/menu.store";
@@ -36,6 +37,7 @@ const menu = useMenuStore();
 const ui = useUiStore();
 const theme = useTheme();
 const booting = ref(true);
+useBackgroundOrderDrafts();
 
 const layout = computed(() => (route.meta.layout === "app" ? AppLayout : AuthLayout));
 

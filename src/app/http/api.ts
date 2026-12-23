@@ -11,6 +11,7 @@ type TrackedRequestConfig = {
   meta?: {
     skipGlobalLoading?: boolean;
     skipTechnicalHandling?: boolean;
+    draftScope?: { userId: string; branch: string | null };
   };
   metadata?: {
     trackedByUi?: boolean;
@@ -191,7 +192,15 @@ api.interceptors.request.use((config) => {
   }
 
   const method = String(config.method || "get").toUpperCase();
-  if (method && branchScope.effectiveSelectedSucursalId) {
+  const draftScope = trackedConfig.meta?.draftScope;
+  if (draftScope) {
+    // La sesión puede cambiar mientras Axios prepara un reintento en segundo plano.
+    if (!auth.accessToken || auth.userId !== draftScope.userId ||
+        (draftScope.branch && !branchScope.options.some(item => item.id === draftScope.branch))) {
+      throw new axios.CanceledError("Cambió la sesión o el acceso al borrador");
+    }
+    if (draftScope.branch) config.headers["X-Sucursal-Id"] = draftScope.branch;
+  } else if (method && branchScope.effectiveSelectedSucursalId) {
     config.headers = config.headers ?? {};
     config.headers["X-Sucursal-Id"] = branchScope.effectiveSelectedSucursalId;
   }

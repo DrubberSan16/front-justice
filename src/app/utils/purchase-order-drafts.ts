@@ -37,12 +37,13 @@ export type PurchaseDraft = {
   pending?: boolean;
   conflict?: boolean;
   volatile?: boolean;
+  checkpoint?: string;
 };
 
-// Solo persisten en la pestaña los cambios aún no confirmados por la API.
-// Otra pestaña mantiene su propia copia hasta que el servidor acepte la revisión.
+// Los pendientes sobreviven al cierre del navegador. Nunca se guardan
+// credenciales ni órdenes ya sincronizadas junto al contenido del formulario.
 export function draftStoragePrefix(userId: string, branchId: string | null) {
-  return `kpi:oc:v1:${userId}:${branchId || "all"}:`;
+  return `kpi:oc:v2:${userId}:${branchId || "all"}:`;
 }
 
 export function isDraft(value: any): value is PurchaseDraft {
@@ -56,26 +57,75 @@ export function isDraft(value: any): value is PurchaseDraft {
     form.detalles.every((row: any) => typeof row?.local_id === "string" && "producto_id" in row);
 }
 
-export function localDrafts(prefix: string) {
+function readCopies(storage: Storage, prefix: string, legacy: boolean) {
   const drafts: PurchaseDraft[] = [];
-  try {
-    for (let i = 0; i < sessionStorage.length; i++) {
-      const key = sessionStorage.key(i);
-      if (!key?.startsWith(prefix)) continue;
-      try {
-        const item = JSON.parse(sessionStorage.getItem(key) || "null");
-        if (isDraft(item) && key === prefix + item.id) drafts.push({ ...item, pending: true });
-      } catch { /* Una copia dañada no bloquea las demás. */ }
-    }
-  } catch { /* Navegador sin almacenamiento. La API sigue disponible. */ }
+  for (let i = 0; i < storage.length; i++) {
+    const key = storage.key(i);
+    if (!key?.startsWith(prefix)) continue;
+    try {
+      const item = JSON.parse(storage.getItem(key) || "null");
+      if (!isDraft(item)) continue;
+      const token = legacy ? item.id : item.checkpoint;
+      if (token && /^[0-9a-f-]{36}$/i.test(token) && key === prefix + token) {
+        drafts.push({ ...item, pending: true });
+      }
+    } catch { /* Una copia dañada no bloquea las demás. */ }
+  }
   return drafts;
 }
 
-export function storePending(prefix: string, item: PurchaseDraft) {
+export function removeCopy(prefix: string, row: PurchaseDraft) {
   try {
-    if (item.pending) sessionStorage.setItem(prefix + item.id, JSON.stringify(item));
-    else sessionStorage.removeItem(prefix + item.id);
-    return true;
+    if (row.checkpoint) localStorage.removeItem(prefix + row.checkpoint);
+    else if (row.pending) sessionStorage.removeItem(prefix.replace(":v2:", ":v1:") + row.id);
+  } catch { /* La próxima lectura conciliará el contenido con el servidor. */ }
+}
+
+// Cada instantánea tiene su propia clave. Un acuse viejo o una segunda
+// pestaña solo puede retirar la copia que efectivamente envió.
+export function storePending(prefix: string, item: PurchaseDraft, previous?: PurchaseDraft): PurchaseDraft {
+  const next = { ...item, pending: true, volatile: false, checkpoint: crypto.randomUUID() };
+  try {
+    localStorage.setItem(prefix + next.checkpoint, JSON.stringify(next));
+  } catch {
+    // No se destruye la última copia válida si el dispositivo no admite otra.
+    return { ...item, pending: true, volatile: true, checkpoint: previous?.checkpoint };
+  }
+  if (previous) removeCopy(prefix, previous);
+  return next;
+}
+
+export function localDrafts(prefix: string) {
+  const drafts: PurchaseDraft[] = [];
+  try {
+    drafts.push(...readCopies(localStorage, prefix, false));
+  } catch { /* El navegador puede bloquear el almacenamiento persistente. */ }
+  try {
+    // Una recarga tras actualizar desde la versión anterior puede traer
+    // cambios que solo estaban en la pestaña. Migrarlos sin perderlos.
+    for (const legacy of readCopies(sessionStorage, prefix.replace(":v2:", ":v1:"), true)) {
+      drafts.push(storePending(prefix, legacy, legacy));
+    }
+  } catch { /* Sin copias de la versión anterior. */ }
+
+  const byId = new Map<string, PurchaseDraft>();
+  for (const row of drafts.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))) {
+    const other = byId.get(row.id);
+    if (!other) byId.set(row.id, row);
+    else if (!sameData(other.data, row.data)) {
+      // Dos pestañas hicieron ediciones independientes sin red. Conservar
+      // ambas y requerir una decisión para la segunda, sin emitir ninguna OC.
+      const id = row.checkpoint ?? crypto.randomUUID();
+      byId.set(id, { ...row, id, conflict: true });
+    }
+  }
+  return [...byId.values()];
+}
+
+export function copyExists(prefix: string, row: PurchaseDraft) {
+  if (!row.checkpoint || row.volatile) return true;
+  try {
+    return localStorage.getItem(prefix + row.checkpoint) !== null;
   } catch {
     return false;
   }
