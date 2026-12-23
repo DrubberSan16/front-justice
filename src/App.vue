@@ -55,7 +55,9 @@ watch(
       branchScope.syncFromUser(auth.user);
       return;
     }
-    branchScope.clear();
+    // Al vencer la sesión, reabrir la misma sucursal si continúa autorizada.
+    // El cierre manual borra explícitamente la preferencia en AppLayout.
+    branchScope.clear(true);
     menu.clear();
   },
   { immediate: true },
